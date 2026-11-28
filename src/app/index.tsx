@@ -252,29 +252,35 @@ export default function InspectScreen() {
 
             {inspecting ? (
               /* Live readouts */
-              <Glass style={[styles.readouts, { left, bottom }]}>
-                <View style={styles.readoutRow}>
-                  <Readout label="Distance" value={`${(distance / 1000).toFixed(2)} km`} />
-                  <Readout
-                    label="Speed"
-                    value={gps.kind === 'fix' && gps.speedKmh != null ? `${Math.round(gps.speedKmh)} km/h` : '— km/h'}
-                  />
-                  <Readout label="Found" value="0" />
-                </View>
-                <Text style={styles.coords} numberOfLines={1}>
-                  {gps.kind === 'fix'
-                    ? `${formatCoord(gps.point)}${gps.point.accuracyM != null ? `  ±${Math.round(gps.point.accuracyM)} m` : ''}`
-                    : gps.kind === 'searching'
-                      ? 'Waiting for GPS fix…'
-                      : 'No location access: detections will have no coordinates'}
-                </Text>
-              </Glass>
+              <View pointerEvents="none" style={[styles.anchor, { left, bottom }]}>
+                <Glass style={styles.readouts}>
+                  <View style={styles.readoutRow}>
+                    <Readout label="Distance" value={`${(distance / 1000).toFixed(2)} km`} />
+                    <Readout
+                      label="Speed"
+                      value={gps.kind === 'fix' && gps.speedKmh != null ? `${Math.round(gps.speedKmh)} km/h` : '— km/h'}
+                    />
+                    <Readout label="Found" value="0" />
+                  </View>
+                  <Text style={styles.coords} numberOfLines={1}>
+                    {gps.kind === 'fix'
+                      ? `${formatCoord(gps.point)}${gps.point.accuracyM != null ? `  ±${Math.round(gps.point.accuracyM)} m` : ''}`
+                      : gps.kind === 'searching'
+                        ? 'Waiting for GPS fix…'
+                        : 'No location access: detections will have no coordinates'}
+                  </Text>
+                </Glass>
+              </View>
             ) : (
               /* Idle hint */
-              <Glass style={[styles.hint, { left, bottom }]}>
-                <SymbolView name="iphone.landscape" size={16} tintColor={color.textMuted} />
-                <Text style={styles.hintText}>Mount in landscape · road in the frame · preview only, no model yet</Text>
-              </Glass>
+              <View pointerEvents="none" style={[styles.anchor, { left, bottom }]}>
+                <Glass style={styles.hint}>
+                  <SymbolView name="iphone.landscape" size={16} tintColor={color.textMuted} />
+                  <Text style={styles.hintText}>
+                    Mount in landscape · road in the frame · preview only, no model yet
+                  </Text>
+                </Glass>
+              </View>
             )}
 
             {inspecting ? (
@@ -402,7 +408,11 @@ const styles = StyleSheet.create({
   stopInner: { width: 30, height: 30, borderRadius: 7, backgroundColor: color.danger },
   railLabel: { ...type.label, color: color.text, textShadowColor: 'rgba(0,0,0,0.6)', textShadowRadius: 4 },
 
-  readouts: { position: 'absolute', borderRadius: 22, paddingHorizontal: space.lg, paddingVertical: space.md, gap: 6 },
+  // Glass views are positioned through a plain wrapper: absolute offsets set
+  // directly on the native glass view looked unreliable on the device (the v0.2
+  // hint showed mid-screen), so a plain View carries the offsets.
+  anchor: { position: 'absolute', alignItems: 'flex-start' },
+  readouts: { borderRadius: 22, paddingHorizontal: space.lg, paddingVertical: space.md, gap: 6 },
   readoutRow: { flexDirection: 'row', gap: space.xl },
   readout: { gap: 2 },
   readoutLabel: { ...type.label, fontSize: 10, color: color.textMuted },
@@ -410,7 +420,6 @@ const styles = StyleSheet.create({
   coords: { fontFamily: font.mono, fontSize: 11, color: color.textMuted },
 
   hint: {
-    position: 'absolute',
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.sm,
