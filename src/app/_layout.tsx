@@ -1,13 +1,16 @@
 import { NativeTabs } from 'expo-router/native-tabs';
 import { StatusBar } from 'expo-status-bar';
 
+import { useRecording } from '../state/recording';
 import { color } from '../theme';
 
 export default function RootLayout() {
+  // While recording, the camera gets the whole screen: no tab bar, no status bar.
+  const recording = useRecording();
   return (
     <>
-      <StatusBar style="light" />
-      <NativeTabs tintColor={color.accent} minimizeBehavior="never">
+      <StatusBar style="light" hidden={recording} animated />
+      <NativeTabs tintColor={color.accent} minimizeBehavior="never" hidden={recording}>
         <NativeTabs.Trigger name="index">
           <NativeTabs.Trigger.Icon sf={{ default: 'camera.viewfinder', selected: 'camera.viewfinder' }} />
           <NativeTabs.Trigger.Label>Inspect</NativeTabs.Trigger.Label>

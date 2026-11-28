@@ -37,6 +37,12 @@
         {
           "locationWhenInUsePermission": "Road Monitor uses your location to tag each detection with GPS coordinates."
         }
+      ],
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "Road Monitor uses the motion sensors to turn the inspection controls the right way up."
+        }
       ]
     ],
     "backgroundColor": "#0F1113"
