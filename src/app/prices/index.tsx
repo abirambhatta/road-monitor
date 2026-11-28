@@ -1,6 +1,6 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { EmptyState, Group, Row, ui } from '../../components/ui';
+import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { PRICE_RECORDS } from '../../data/demo';
 import { formatDate } from '../../domain/format';
 import { color, radius, type } from '../../theme';
@@ -17,8 +17,9 @@ const RECORD_FIELDS: [string, string][] = [
 ];
 
 export default function PricesScreen() {
+  const content = useContentStyle();
   return (
-    <ScrollView style={ui.screen} contentContainerStyle={ui.content} contentInsetAdjustmentBehavior="automatic">
+    <ScrollView style={ui.screen} contentContainerStyle={content} contentInsetAdjustmentBehavior="automatic">
       {PRICE_RECORDS.length === 0 ? (
         <EmptyState symbol="banknote" title="No verified prices yet">
           <Text style={[ui.body, styles.center]}>

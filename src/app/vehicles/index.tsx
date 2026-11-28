@@ -1,19 +1,11 @@
 import { SymbolView } from 'expo-symbols';
-import type { SFSymbol } from 'sf-symbols-typescript';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { Group, Row, ui } from '../../components/ui';
+import { Group, Row, ui, useContentStyle, VEHICLE_SYMBOL } from '../../components/ui';
 import { ACTIVE_VEHICLE_ID, DEMO_VEHICLES } from '../../data/demo';
 import type { VehicleProfile } from '../../domain/types';
 import { color, radius, space, type } from '../../theme';
-
-const VEHICLE_SYMBOL: Record<VehicleProfile['vehicle'], SFSymbol> = {
-  car: 'car.side',
-  motorbike: 'motorcycle',
-  bus: 'bus',
-  truck: 'truck.box',
-};
 
 const MOUNT_LABEL: Record<VehicleProfile['mount'], string> = {
   dashboard: 'Dashboard',
@@ -27,10 +19,11 @@ const notSet = (v: number | null, unit: string) => (v == null ? 'Not set' : `${v
 
 export default function VehiclesScreen() {
   const [activeId, setActiveId] = useState(ACTIVE_VEHICLE_ID);
+  const content = useContentStyle();
   const active = DEMO_VEHICLES.find((v) => v.id === activeId) ?? DEMO_VEHICLES[0];
 
   return (
-    <ScrollView style={ui.screen} contentContainerStyle={ui.content} contentInsetAdjustmentBehavior="automatic">
+    <ScrollView style={ui.screen} contentContainerStyle={content} contentInsetAdjustmentBehavior="automatic">
       <Text style={ui.body}>
         Every vehicle mounts the camera differently. Measurements in centimetres need each setup to be calibrated
         first.
@@ -58,11 +51,13 @@ export default function VehiclesScreen() {
       </View>
 
       <Group title={`${active.name} · camera setup`} footer="Camera height, angle and field of view are entered when the camera is installed on the vehicle.">
-        <Row label="Mount position" value={MOUNT_LABEL[active.mount]} />
-        <Row label="Camera height" value={notSet(active.cameraHeightM, 'm')} />
-        <Row label="Camera angle" value={notSet(active.cameraPitchDeg, '°')} />
-        <Row label="Field of view" value={notSet(active.horizontalFovDeg, '°')} />
+        <Row icon="iphone.landscape" iconTint="#5E5CE6" label="Mount position" value={MOUNT_LABEL[active.mount]} />
+        <Row icon="arrow.up.and.down" iconTint="#0A84FF" label="Camera height" value={notSet(active.cameraHeightM, 'm')} />
+        <Row icon="angle" iconTint="#FF9F0A" label="Camera angle" value={notSet(active.cameraPitchDeg, '°')} />
+        <Row icon="camera.aperture" iconTint="#30D158" label="Field of view" value={notSet(active.horizontalFovDeg, '°')} />
         <Row
+          icon="scope"
+          iconTint={color.danger}
           label="Calibration"
           accessory={
             <View style={[styles.status, active.calibrated ? styles.statusOk : styles.statusTodo]}>

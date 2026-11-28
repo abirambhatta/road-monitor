@@ -3,12 +3,13 @@
     "name": "Road Monitor",
     "slug": "road-monitor",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "landscape",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.fyp.roadmonitor"
+      "bundleIdentifier": "com.fyp.roadmonitor",
+      "requireFullScreen": true
     },
     "android": {
       "adaptiveIcon": {

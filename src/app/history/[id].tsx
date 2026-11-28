@@ -2,7 +2,7 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { ClassBadge, DemoBanner, EmptyState, Group, ProvenanceTag, Row, ui } from '../../components/ui';
+import { ClassBadge, DemoBanner, EmptyState, Group, ProvenanceTag, Row, ui, useContentStyle } from '../../components/ui';
 import { findDetection, findVehicle } from '../../data/demo';
 import {
   formatCoord,
@@ -20,6 +20,7 @@ import { color, radius, space, type } from '../../theme';
 export default function DetectionDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const d = id ? findDetection(id) : undefined;
+  const content = useContentStyle();
 
   if (!d) {
     return (
@@ -34,7 +35,7 @@ export default function DetectionDetail() {
   const pothole = isPothole(d.cls);
 
   return (
-    <ScrollView style={ui.screen} contentContainerStyle={ui.content} contentInsetAdjustmentBehavior="automatic">
+    <ScrollView style={ui.screen} contentContainerStyle={content} contentInsetAdjustmentBehavior="automatic">
       <Stack.Screen options={{ title: d.id }} />
 
       <View style={styles.hero}>
@@ -53,20 +54,22 @@ export default function DetectionDetail() {
       </View>
 
       <Group title="Overview">
-        <Row label="Class" value={pothole ? 'Pothole' : 'Look-alike (not a pothole)'} />
-        <Row label="Detector confidence" value={formatPercent(d.confidence)} accessory={<ProvenanceTag provenance="estimate" />} />
+        <Row icon="exclamationmark.triangle.fill" iconTint={color.danger} label="Class" value={pothole ? 'Pothole' : 'Look-alike (not a pothole)'} />
+        <Row icon="cpu" iconTint="#5E5CE6" label="Detector confidence" value={formatPercent(d.confidence)} accessory={<ProvenanceTag provenance="estimate" />} />
         <Row
+          icon="road.lanes"
+          iconTint="#8E8E93"
           label="Road surface"
           value={`${SURFACE_LABEL[d.surface.type]}${d.surface.confidence != null ? ` · ${formatPercent(d.surface.confidence)}` : ''}`}
           accessory={<ProvenanceTag provenance={d.surface.type === 'unknown' ? 'unavailable' : 'estimate'} />}
         />
-        <Row label="Vehicle" value={vehicle ? `${vehicle.name} · ${vehicle.calibrated ? 'calibrated' : 'not calibrated'}` : '—'} />
+        <Row icon="scooter" iconTint={color.teal} label="Vehicle" value={vehicle ? `${vehicle.name} · ${vehicle.calibrated ? 'calibrated' : 'not calibrated'}` : '—'} />
       </Group>
 
       <Group title="Location">
-        <Row label="Coordinates" value={formatCoord(d.location)} mono />
-        <Row label="GPS accuracy" value={d.location.accuracyM != null ? `±${d.location.accuracyM} m` : '—'} />
-        <Row label="Open in Google Maps" onPress={() => Linking.openURL(googleMapsUrl(d.location))} />
+        <Row icon="mappin.and.ellipse" iconTint="#FF3B30" label="Coordinates" value={formatCoord(d.location)} mono />
+        <Row icon="location.circle.fill" iconTint="#0A84FF" label="GPS accuracy" value={d.location.accuracyM != null ? `±${d.location.accuracyM} m` : '—'} />
+        <Row icon="map.fill" iconTint="#30D158" label="Open in Google Maps" onPress={() => Linking.openURL(googleMapsUrl(d.location))} />
       </Group>
 
       {pothole ? (
@@ -80,19 +83,19 @@ export default function DetectionDetail() {
           </Group>
 
           <Group title="Repair estimate">
-            <Row label="Repair method" value={d.repair.method ?? 'Not selected'} detail={d.repair.note} />
-            <Row label="Material" value={d.repair.material ?? '—'} />
+            <Row icon="hammer.fill" iconTint="#FF9F0A" label="Repair method" value={d.repair.method ?? 'Not selected'} detail={d.repair.note} />
+            <Row icon="shippingbox.fill" iconTint="#AC8E68" label="Material" value={d.repair.material ?? '—'} />
             <QuantityRow label="Quantity" q={d.repair.quantity} />
           </Group>
 
           <Group title="Cost" footer="Material cost only. Labour, transport and equipment aren't included.">
             <QuantityRow label="Material cost" q={d.cost.materialCostNpr} warn={d.cost.priceRecordId == null} />
-            <Row label="Price source" value={d.cost.priceRecordId ?? 'None'} />
+            <Row icon="doc.text.fill" iconTint="#64D2FF" label="Price source" value={d.cost.priceRecordId ?? 'None'} />
           </Group>
         </>
       ) : (
         <Group title="Repair estimate" footer="Look-alikes are recorded so they can be reviewed, but they're never measured or costed as potholes.">
-          <Row label="Status" value="Not a pothole: no estimate" />
+          <Row icon="checkmark.seal.fill" iconTint={color.ok} label="Status" value="Not a pothole: no estimate" />
         </Group>
       )}
 

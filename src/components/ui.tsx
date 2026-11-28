@@ -2,10 +2,44 @@ import { SymbolView } from 'expo-symbols';
 import type { SFSymbol } from 'sf-symbols-typescript';
 import { Children, Fragment, isValidElement, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CLASS_LABEL, PROVENANCE_LABEL } from '../domain/format';
-import type { DetectionClass, Provenance } from '../domain/types';
+import type { DetectionClass, Provenance, VehicleProfile } from '../domain/types';
 import { classColor, color, font, provenanceColor, radius, space, type } from '../theme';
+import { Glass } from './glass';
+
+export const VEHICLE_SYMBOL: Record<VehicleProfile['vehicle'], SFSymbol> = {
+  car: 'car.side',
+  motorbike: 'scooter',
+  bus: 'bus',
+  truck: 'truck.box',
+};
+
+/** Scroll content padding for landscape: clears the Dynamic Island side and
+ *  keeps lines a readable length on a wide screen. */
+export function useContentStyle(): StyleProp<ViewStyle> {
+  const insets = useSafeAreaInsets();
+  return [
+    ui.content,
+    {
+      paddingLeft: insets.left + space.lg,
+      paddingRight: insets.right + space.lg,
+      width: '100%',
+      maxWidth: 760 + insets.left + insets.right,
+      alignSelf: 'center',
+    },
+  ];
+}
+
+/** Settings-style icon tile: SF Symbol on a tinted rounded square. */
+export function IconTile({ symbol, tint = color.accent }: { symbol: SFSymbol; tint?: string }) {
+  return (
+    <View style={[styles.tile, { backgroundColor: tint }]}>
+      <SymbolView name={symbol} size={15} tintColor="#FFFFFF" weight="semibold" />
+    </View>
+  );
+}
 
 /** iOS inset-grouped section: optional header, rows separated by hairlines. */
 export function Group({ title, footer, children }: { title?: string; footer?: string; children: ReactNode }) {
@@ -33,7 +67,11 @@ export function Row({
   mono,
   accessory,
   onPress,
+  icon,
+  iconTint,
 }: {
+  icon?: SFSymbol;
+  iconTint?: string;
   label: string;
   value?: string;
   detail?: string;
@@ -43,6 +81,7 @@ export function Row({
 }) {
   const body = (
     <View style={styles.row}>
+      {icon ? <IconTile symbol={icon} tint={iconTint} /> : null}
       <View style={styles.rowMain}>
         <Text style={styles.rowLabel}>{label}</Text>
         {detail ? <Text style={styles.rowDetail}>{detail}</Text> : null}
@@ -85,12 +124,18 @@ export function ClassBadge({ cls, size = 'md' }: { cls: DetectionClass; size?: '
   );
 }
 
-export function DemoBanner({ style }: { style?: StyleProp<ViewStyle> }) {
-  return (
-    <View style={[styles.banner, style]}>
+export function DemoBanner({ style, floating }: { style?: StyleProp<ViewStyle>; floating?: boolean }) {
+  const body = (
+    <>
       <Text style={styles.bannerLabel}>Demo data</Text>
       <Text style={styles.bannerText}>No detection model yet. These records are examples for testing the layout.</Text>
-    </View>
+    </>
+  );
+  // Floating over a map it's a control-layer element, so it gets glass.
+  return floating ? (
+    <Glass style={[styles.bannerFloating, style]}>{body}</Glass>
+  ) : (
+    <View style={[styles.banner, style]}>{body}</View>
   );
 }
 
@@ -147,6 +192,8 @@ const styles = StyleSheet.create({
     padding: space.md,
     gap: 2,
   },
+  bannerFloating: { borderRadius: radius.lg + 4, padding: space.md, gap: 2 },
+  tile: { width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   bannerLabel: { ...type.label, color: color.accent },
   bannerText: { ...type.footnote, color: color.textMuted },
   empty: { alignItems: 'center', gap: space.md, paddingVertical: space.xxl, paddingHorizontal: space.xl },

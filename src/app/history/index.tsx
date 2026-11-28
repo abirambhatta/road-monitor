@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { ClassBadge, DemoBanner, Group, Row, ui } from '../../components/ui';
+import { ClassBadge, DemoBanner, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { DEMO_DETECTIONS } from '../../data/demo';
 import { formatDate, formatPercent, formatTime, isPothole, SURFACE_LABEL } from '../../domain/format';
 import type { Detection } from '../../domain/types';
@@ -17,6 +17,7 @@ const FILTERS: { key: Filter; label: string }[] = [
 
 export default function HistoryScreen() {
   const [filter, setFilter] = useState<Filter>('all');
+  const content = useContentStyle();
 
   const groups = useMemo(() => {
     const items = DEMO_DETECTIONS.filter((d) =>
@@ -33,7 +34,7 @@ export default function HistoryScreen() {
   const potholes = DEMO_DETECTIONS.filter((d) => isPothole(d.cls)).length;
 
   return (
-    <ScrollView style={ui.screen} contentContainerStyle={ui.content} contentInsetAdjustmentBehavior="automatic">
+    <ScrollView style={ui.screen} contentContainerStyle={content} contentInsetAdjustmentBehavior="automatic">
       <View style={styles.summary}>
         <Stat value={String(DEMO_DETECTIONS.length)} label="Detections" />
         <Stat value={String(potholes)} label="Potholes" />

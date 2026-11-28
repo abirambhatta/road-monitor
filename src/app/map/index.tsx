@@ -1,12 +1,13 @@
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 
-import { ClassBadge, DemoBanner, EmptyState, Group, Row, ui } from '../../components/ui';
+import { ClassBadge, DemoBanner, EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { DEMO_DETECTIONS } from '../../data/demo';
 import { CLASS_LABEL, formatCoord, googleMapsUrl } from '../../domain/format';
-import { classColor, color, space } from '../../theme';
+import { classColor, space } from '../../theme';
 
 const googleMapsEnabled = Boolean(Constants.expoConfig?.extra?.googleMapsEnabled);
 
@@ -21,6 +22,8 @@ const initialRegion = {
 };
 
 export default function MapScreen() {
+  const insets = useSafeAreaInsets();
+  const content = useContentStyle();
   if (googleMapsEnabled) {
     return (
       <View style={ui.screen}>
@@ -43,13 +46,13 @@ export default function MapScreen() {
             />
           ))}
         </MapView>
-        <DemoBanner style={styles.floatingBanner} />
+        <DemoBanner floating style={[styles.floatingBanner, { left: insets.left + space.lg }]} />
       </View>
     );
   }
 
   return (
-    <ScrollView style={ui.screen} contentContainerStyle={ui.content} contentInsetAdjustmentBehavior="automatic">
+    <ScrollView style={ui.screen} contentContainerStyle={content} contentInsetAdjustmentBehavior="automatic">
       <EmptyState symbol="map" title="Google Maps isn't set up in this build">
         <Text style={[ui.body, styles.center]}>
           The map needs a Google Maps API key, added to the build as a GitHub secret. Until then, each location
@@ -74,12 +77,5 @@ export default function MapScreen() {
 
 const styles = StyleSheet.create({
   center: { textAlign: 'center' },
-  floatingBanner: {
-    position: 'absolute',
-    top: space.md,
-    left: space.lg,
-    right: space.lg,
-    backgroundColor: 'rgba(15,17,19,0.88)',
-    borderColor: color.line,
-  },
+  floatingBanner: { position: 'absolute', top: space.md, maxWidth: 360 },
 });
