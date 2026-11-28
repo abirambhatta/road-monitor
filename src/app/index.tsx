@@ -3,10 +3,11 @@ import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as Location from 'expo-location';
 import { useFocusEffect } from 'expo-router';
+import { Accelerometer } from 'expo-sensors';
 import { SymbolView } from 'expo-symbols';
 import type { SFSymbol } from 'sf-symbols-typescript';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass, GlassButton, GlassGroup } from '../components/glass';
@@ -26,9 +27,31 @@ type GpsState =
 /** How long the recording controls stay on screen after the last tap. */
 const HUD_TIMEOUT_MS = 4000;
 const KEEP_AWAKE_TAG = 'inspection';
+/** Room left for the portrait tab bar (it floats over the bottom edge). */
+const TAB_BAR_ALLOWANCE = 64;
+
+/** Which way the phone is turned: +90 = top of the phone to the left,
+ *  -90 = top to the right. The app itself stays portrait (like the iOS Camera
+ *  app); only the Inspect controls are drawn turned, so they read upright. */
+type Side = 90 | -90;
+
+function useLandscapeSide(active: boolean): Side {
+  const [side, setSide] = useState<Side>(90);
+  useEffect(() => {
+    if (!active) return;
+    Accelerometer.setUpdateInterval(300);
+    // Gravity in g: x is about -1 when the top of the phone points left.
+    const sub = Accelerometer.addListener(({ x, y }) => {
+      if (Math.abs(x) > 0.6 && Math.abs(x) > Math.abs(y)) setSide(x < 0 ? 90 : -90);
+    });
+    return () => sub.remove();
+  }, [active]);
+  return side;
+}
 
 export default function InspectScreen() {
   const insets = useSafeAreaInsets();
+  const window = useWindowDimensions();
   const [permission, requestPermission] = useCameraPermissions();
   const [focused, setFocused] = useState(true);
   const [inspecting, setInspecting] = useState(false);
@@ -40,6 +63,7 @@ export default function InspectScreen() {
   const watcher = useRef<Location.LocationSubscription | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const side = useLandscapeSide(focused);
   const vehicle = findVehicle(ACTIVE_VEHICLE_ID);
   const showControls = !inspecting || hudVisible;
 
@@ -141,7 +165,7 @@ export default function InspectScreen() {
 
   if (!permission.granted) {
     return (
-      <View style={[styles.fill, styles.gate, { paddingLeft: insets.left + space.xl, paddingRight: insets.right + space.xl }]}>
+      <View style={[styles.fill, styles.gate, { paddingTop: insets.top + space.xxl }]}>
         <View style={styles.gateIcon}>
           <SymbolView name="camera.viewfinder" size={56} tintColor={color.accent} weight="light" />
         </View>
@@ -161,12 +185,26 @@ export default function InspectScreen() {
     );
   }
 
-  // Landscape: the Dynamic Island sits on the left or right edge.
-  const left = Math.max(insets.left, space.lg);
-  const right = Math.max(insets.right, space.lg);
-  const top = Math.max(insets.top, space.md);
-  // The tab bar floats over the bottom edge when not recording.
-  const bottom = inspecting ? Math.max(insets.bottom, space.md) : insets.bottom + 64;
+  // The controls live on a landscape "stage" (screen height × width) turned
+  // 90° inside the portrait screen. Map the portrait safe areas onto it: the
+  // Dynamic Island (screen top) and the tab bar + home indicator (screen
+  // bottom) end up on the stage's left/right edges.
+  const screenBottom = insets.bottom + (inspecting ? 0 : TAB_BAR_ALLOWANCE);
+  const edge =
+    side === 90
+      ? { left: insets.top, right: screenBottom, top: insets.right, bottom: insets.left }
+      : { left: screenBottom, right: insets.top, top: insets.left, bottom: insets.right };
+  const left = Math.max(edge.left, space.lg);
+  const right = Math.max(edge.right, space.lg);
+  const top = Math.max(edge.top, space.md);
+  const bottom = Math.max(edge.bottom, space.md);
+  const stage = {
+    width: window.height,
+    height: window.width,
+    left: (window.width - window.height) / 2,
+    top: (window.height - window.width) / 2,
+    transform: [{ rotate: `${side}deg` }],
+  };
 
   return (
     <View style={styles.fill}>
@@ -175,76 +213,78 @@ export default function InspectScreen() {
       {/* Tap anywhere on the camera to show / hide the recording controls */}
       <Pressable style={StyleSheet.absoluteFill} onPress={onScreenTap} accessible={false} />
 
-      <RoadGuide dim={inspecting && !hudVisible} />
+      <View pointerEvents="box-none" style={[styles.stage, stage]}>
+        <RoadGuide dim={inspecting && !hudVisible} />
 
-      {/* Top row: REC + timer stay visible while recording; status chips hide with the controls */}
-      <View pointerEvents="none" style={[styles.topRow, { top, left, right: right + 110 }]}>
-        {inspecting ? (
-          <Glass style={styles.pill} tint="rgba(229,101,75,0.18)">
-            <RecDot />
-            <Text style={styles.pillMono}>{formatDuration(elapsed)}</Text>
-          </Glass>
-        ) : null}
+        {/* Top row: REC + timer stay visible while recording; status chips hide with the controls */}
+        <View pointerEvents="none" style={[styles.topRow, { top, left, right: right + 110 }]}>
+          {inspecting ? (
+            <Glass style={styles.pill} tint="rgba(229,101,75,0.18)">
+              <RecDot />
+              <Text style={styles.pillMono}>{formatDuration(elapsed)}</Text>
+            </Glass>
+          ) : null}
+          {showControls ? (
+            <GlassGroup style={styles.status} spacing={6}>
+              <GpsChip gps={gps} />
+              <Chip symbol="cpu" text="Model not loaded" dot={color.textFaint} />
+              <Chip
+                symbol={vehicle ? VEHICLE_SYMBOL[vehicle.vehicle] : 'questionmark'}
+                text={`${vehicle?.name ?? 'No vehicle'}${vehicle && !vehicle.calibrated ? ' · not calibrated' : ''}`}
+              />
+            </GlassGroup>
+          ) : null}
+        </View>
+
         {showControls ? (
-          <GlassGroup style={styles.status} spacing={6}>
-            <GpsChip gps={gps} />
-            <Chip symbol="cpu" text="Model not loaded" dot={color.textFaint} />
-            <Chip
-              symbol={vehicle ? VEHICLE_SYMBOL[vehicle.vehicle] : 'questionmark'}
-              text={`${vehicle?.name ?? 'No vehicle'}${vehicle && !vehicle.calibrated ? ' · not calibrated' : ''}`}
-            />
-          </GlassGroup>
+          <>
+            {/* Record / stop: right edge, like the iOS Camera app in landscape */}
+            <View style={[styles.rail, { right }]} pointerEvents="box-none">
+              <GlassButton
+                onPress={inspecting ? stop : start}
+                style={styles.recordOuter}
+                accessibilityLabel={inspecting ? 'Stop inspection' : 'Start inspection'}
+              >
+                <View style={inspecting ? styles.stopInner : styles.recordInner} />
+              </GlassButton>
+              <Text style={styles.railLabel}>{inspecting ? 'Stop' : 'Start'}</Text>
+            </View>
+
+            {inspecting ? (
+              /* Live readouts */
+              <Glass style={[styles.readouts, { left, bottom }]}>
+                <View style={styles.readoutRow}>
+                  <Readout label="Distance" value={`${(distance / 1000).toFixed(2)} km`} />
+                  <Readout
+                    label="Speed"
+                    value={gps.kind === 'fix' && gps.speedKmh != null ? `${Math.round(gps.speedKmh)} km/h` : '— km/h'}
+                  />
+                  <Readout label="Found" value="0" />
+                </View>
+                <Text style={styles.coords} numberOfLines={1}>
+                  {gps.kind === 'fix'
+                    ? `${formatCoord(gps.point)}${gps.point.accuracyM != null ? `  ±${Math.round(gps.point.accuracyM)} m` : ''}`
+                    : gps.kind === 'searching'
+                      ? 'Waiting for GPS fix…'
+                      : 'No location access: detections will have no coordinates'}
+                </Text>
+              </Glass>
+            ) : (
+              /* Idle hint */
+              <Glass style={[styles.hint, { left, bottom }]}>
+                <SymbolView name="iphone.landscape" size={16} tintColor={color.textMuted} />
+                <Text style={styles.hintText}>Mount in landscape · road in the frame · preview only, no model yet</Text>
+              </Glass>
+            )}
+
+            {inspecting ? (
+              <Text pointerEvents="none" style={[styles.tapHint, { right, bottom }]}>
+                Tap the screen to hide controls
+              </Text>
+            ) : null}
+          </>
         ) : null}
       </View>
-
-      {showControls ? (
-        <>
-          {/* Record / stop: right edge, like the iOS Camera app in landscape */}
-          <View style={[styles.rail, { right }]} pointerEvents="box-none">
-            <GlassButton
-              onPress={inspecting ? stop : start}
-              style={styles.recordOuter}
-              accessibilityLabel={inspecting ? 'Stop inspection' : 'Start inspection'}
-            >
-              <View style={inspecting ? styles.stopInner : styles.recordInner} />
-            </GlassButton>
-            <Text style={styles.railLabel}>{inspecting ? 'Stop' : 'Start'}</Text>
-          </View>
-
-          {inspecting ? (
-            /* Live readouts */
-            <Glass style={[styles.readouts, { left, bottom }]}>
-              <View style={styles.readoutRow}>
-                <Readout label="Distance" value={`${(distance / 1000).toFixed(2)} km`} />
-                <Readout
-                  label="Speed"
-                  value={gps.kind === 'fix' && gps.speedKmh != null ? `${Math.round(gps.speedKmh)} km/h` : '— km/h'}
-                />
-                <Readout label="Found" value="0" />
-              </View>
-              <Text style={styles.coords} numberOfLines={1}>
-                {gps.kind === 'fix'
-                  ? `${formatCoord(gps.point)}${gps.point.accuracyM != null ? `  ±${Math.round(gps.point.accuracyM)} m` : ''}`
-                  : gps.kind === 'searching'
-                    ? 'Waiting for GPS fix…'
-                    : 'No location access: detections will have no coordinates'}
-              </Text>
-            </Glass>
-          ) : (
-            /* Idle hint */
-            <Glass style={[styles.hint, { left, bottom }]}>
-              <SymbolView name="iphone.landscape" size={16} tintColor={color.textMuted} />
-              <Text style={styles.hintText}>Mount in landscape · road in the frame · preview only, no model yet</Text>
-            </Glass>
-          )}
-
-          {inspecting ? (
-            <Text pointerEvents="none" style={[styles.tapHint, { right, bottom }]}>
-              Tap the screen to hide controls
-            </Text>
-          ) : null}
-        </>
-      ) : null}
     </View>
   );
 }
@@ -318,8 +358,9 @@ const CORNER = 22;
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: '#000' },
+  stage: { position: 'absolute' },
 
-  gate: { backgroundColor: color.bg, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.xxl },
+  gate: { backgroundColor: color.bg, paddingHorizontal: space.xl, gap: space.xl },
   gateIcon: {
     width: 120,
     height: 120,
@@ -328,7 +369,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  gateBody: { maxWidth: 420, gap: space.md, alignItems: 'flex-start' },
+  gateBody: { gap: space.md, alignItems: 'flex-start' },
   gateTitle: { ...type.title, fontSize: 28, lineHeight: 34, color: color.text },
   gateText: { ...type.body, color: color.textMuted },
 

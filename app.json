@@ -3,13 +3,12 @@
     "name": "Road Monitor",
     "slug": "road-monitor",
     "version": "1.0.0",
-    "orientation": "landscape",
+    "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.fyp.roadmonitor",
-      "requireFullScreen": true
+      "bundleIdentifier": "com.fyp.roadmonitor"
     },
     "android": {
       "adaptiveIcon": {
@@ -37,6 +36,12 @@
         "expo-location",
         {
           "locationWhenInUsePermission": "Road Monitor uses your location to tag each detection with GPS coordinates."
+        }
+      ],
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "Road Monitor uses the motion sensors to turn the inspection controls the right way up."
         }
       ]
     ],
