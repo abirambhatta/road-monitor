@@ -1,4 +1,4 @@
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import { CameraView, useCameraPermissions, type LensInfo } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as Location from 'expo-location';
@@ -24,11 +24,20 @@ type GpsState =
   | { kind: 'searching' }
   | { kind: 'fix'; point: GeoPoint; speedKmh: number | null };
 
-/** How long the recording controls stay on screen after the last tap. */
-const HUD_TIMEOUT_MS = 4000;
 const KEEP_AWAKE_TAG = 'inspection';
 /** Room left for the portrait tab bar (it floats over the bottom edge). */
 const TAB_BAR_ALLOWANCE = 64;
+/** Width of the record button column on the right of the stage. */
+const RAIL_WIDTH = 78;
+
+/** Back lenses offered as zoom steps, like the Camera app. No free pinch zoom:
+ *  a fixed lens per ride keeps the footage (and later measurements) consistent. */
+const LENSES: { deviceType: string; label: string }[] = [
+  { deviceType: 'AVCaptureDeviceTypeBuiltInUltraWideCamera', label: '0.5×' },
+  { deviceType: 'AVCaptureDeviceTypeBuiltInWideAngleCamera', label: '1×' },
+  { deviceType: 'AVCaptureDeviceTypeBuiltInTelephotoCamera', label: 'Tele' },
+];
+const DEFAULT_LENS = 'AVCaptureDeviceTypeBuiltInWideAngleCamera';
 
 /** Which way the phone is turned: +90 = top of the phone to the left,
  *  -90 = top to the right. The app itself stays portrait (like the iOS Camera
@@ -61,7 +70,13 @@ export default function InspectScreen() {
   const [gps, setGps] = useState<GpsState>({ kind: 'off' });
   const lastPoint = useRef<GeoPoint | null>(null);
   const watcher = useRef<Location.LocationSubscription | null>(null);
-  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const camera = useRef<CameraView>(null);
+  const [lenses, setLenses] = useState<string[]>([DEFAULT_LENS]);
+  const [lens, setLens] = useState(DEFAULT_LENS);
+  // Focus lock: road distance barely changes while riding, so a locked focus
+  // avoids the autofocus "hunting" that blurs frames. Locks itself on Start.
+  const [focusLocked, setFocusLocked] = useState(false);
+  const focusBeforeStart = useRef(false);
 
   const side = useLandscapeSide(focused);
   const vehicle = findVehicle(ACTIVE_VEHICLE_ID);
@@ -93,38 +108,37 @@ export default function InspectScreen() {
   useEffect(
     () => () => {
       watcher.current?.remove();
-      if (hideTimer.current) clearTimeout(hideTimer.current);
       setRecording(false);
       deactivateKeepAwake(KEEP_AWAKE_TAG);
     },
     [],
   );
 
-  const scheduleHide = useCallback(() => {
-    if (hideTimer.current) clearTimeout(hideTimer.current);
-    hideTimer.current = setTimeout(() => setHudVisible(false), HUD_TIMEOUT_MS);
-  }, []);
-
-  /** Tap on the camera while recording: show the controls, or hide them early. */
+  /** While recording, a tap on the camera hides the controls; the next tap
+   *  brings them back. Nothing hides on a timer. */
   const onScreenTap = () => {
-    if (!inspecting) return;
-    if (hudVisible) {
-      if (hideTimer.current) clearTimeout(hideTimer.current);
-      setHudVisible(false);
-    } else {
-      setHudVisible(true);
-      scheduleHide();
-    }
+    if (inspecting) setHudVisible((v) => !v);
   };
+
+  const loadLenses = useCallback(async () => {
+    try {
+      const found: LensInfo[] = (await camera.current?.getAvailableLensesAsync()) ?? [];
+      const types = LENSES.map((l) => l.deviceType).filter((t) => found.some((f) => f.deviceType === t));
+      if (types.length) setLenses(types);
+    } catch {
+      // Lens list unavailable: keep the default lens only.
+    }
+  }, []);
 
   const start = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setElapsed(0);
     setDistance(0);
     lastPoint.current = null;
+    focusBeforeStart.current = focusLocked;
+    setFocusLocked(true);
     setInspecting(true);
     setHudVisible(true);
-    scheduleHide();
 
     const { status } = await Location.requestForegroundPermissionsAsync();
     if (status !== 'granted') {
@@ -155,7 +169,7 @@ export default function InspectScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     watcher.current?.remove();
     watcher.current = null;
-    if (hideTimer.current) clearTimeout(hideTimer.current);
+    setFocusLocked(focusBeforeStart.current);
     setInspecting(false);
     setHudVisible(true);
     setGps({ kind: 'off' });
@@ -198,6 +212,19 @@ export default function InspectScreen() {
   const right = Math.max(edge.right, space.lg);
   const top = Math.max(edge.top, space.md);
   const bottom = Math.max(edge.bottom, space.md);
+  // Keep the road frame clear of the record button column on the right and of
+  // the readouts / hint at the bottom.
+  const stageW = window.height;
+  const roiLeftLimit = left + space.lg;
+  const roiRightLimit = right + RAIL_WIDTH + space.xl;
+  const roiWidth = Math.min(stageW * 0.56, stageW - roiLeftLimit - roiRightLimit);
+  const roi = {
+    left: roiLeftLimit + (stageW - roiLeftLimit - roiRightLimit - roiWidth) / 2,
+    width: roiWidth,
+    top: '42%' as const,
+    bottom: bottom + (inspecting ? 92 : 52),
+  };
+  const lensLabel = LENSES.find((l) => l.deviceType === lens)?.label ?? '1×';
   const stage = {
     width: window.height,
     height: window.width,
@@ -208,20 +235,31 @@ export default function InspectScreen() {
 
   return (
     <View style={styles.fill}>
-      {focused ? <CameraView style={StyleSheet.absoluteFill} facing="back" /> : null}
+      {focused ? (
+        <CameraView
+          ref={camera}
+          style={StyleSheet.absoluteFill}
+          facing="back"
+          selectedLens={lens}
+          autofocus={focusLocked ? 'off' : 'on'}
+          videoStabilizationMode="standard"
+          onCameraReady={loadLenses}
+        />
+      ) : null}
 
       {/* Tap anywhere on the camera to show / hide the recording controls */}
       <Pressable style={StyleSheet.absoluteFill} onPress={onScreenTap} accessible={false} />
 
       <View pointerEvents="box-none" style={[styles.stage, stage]}>
-        <RoadGuide dim={inspecting && !hudVisible} />
+        <RoadGuide frame={roi} dim={inspecting && !hudVisible} />
 
         {/* Top row: REC + timer stay visible while recording; status chips hide with the controls */}
-        <View pointerEvents="none" style={[styles.topRow, { top, left, right: right + 110 }]}>
+        <View pointerEvents="none" style={[styles.topRow, { top, left, right: right + RAIL_WIDTH + space.xl }]}>
           {inspecting ? (
             <Glass style={styles.pill} tint="rgba(229,101,75,0.18)">
               <RecDot />
               <Text style={styles.pillMono}>{formatDuration(elapsed)}</Text>
+              <Text style={styles.pillText}>· {lensLabel}</Text>
             </Glass>
           ) : null}
           {showControls ? (
@@ -238,8 +276,27 @@ export default function InspectScreen() {
 
         {showControls ? (
           <>
-            {/* Record / stop: right edge, like the iOS Camera app in landscape */}
+            {/* Right column, like the iOS Camera app in landscape: lens steps,
+                record / stop, focus lock */}
             <View style={[styles.rail, { right }]} pointerEvents="box-none">
+              {!inspecting && lenses.length > 1 ? (
+                <GlassGroup style={styles.lensGroup} spacing={4}>
+                  {LENSES.filter((l) => lenses.includes(l.deviceType)).map((l) => (
+                    <GlassButton
+                      key={l.deviceType}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        setLens(l.deviceType);
+                      }}
+                      style={styles.lensButton}
+                      tint={lens === l.deviceType ? 'rgba(242,182,50,0.28)' : undefined}
+                      accessibilityLabel={`Lens ${l.label}`}
+                    >
+                      <Text style={[styles.lensText, lens === l.deviceType && styles.lensTextActive]}>{l.label}</Text>
+                    </GlassButton>
+                  ))}
+                </GlassGroup>
+              ) : null}
               <GlassButton
                 onPress={inspecting ? stop : start}
                 style={styles.recordOuter}
@@ -248,6 +305,22 @@ export default function InspectScreen() {
                 <View style={inspecting ? styles.stopInner : styles.recordInner} />
               </GlassButton>
               <Text style={styles.railLabel}>{inspecting ? 'Stop' : 'Start'}</Text>
+              <GlassButton
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setFocusLocked((v) => !v);
+                }}
+                style={styles.afButton}
+                tint={focusLocked ? 'rgba(242,182,50,0.28)' : undefined}
+                accessibilityLabel={focusLocked ? 'Unlock focus' : 'Lock focus'}
+              >
+                <SymbolView
+                  name={focusLocked ? 'lock.fill' : 'lock.open'}
+                  size={12}
+                  tintColor={focusLocked ? color.accent : color.text}
+                />
+                <Text style={[styles.lensText, focusLocked && styles.lensTextActive]}>AF</Text>
+              </GlassButton>
             </View>
 
             {inspecting ? (
@@ -296,9 +369,15 @@ export default function InspectScreen() {
 }
 
 /** Corner marks for the area the detector will look at. */
-function RoadGuide({ dim }: { dim: boolean }) {
+function RoadGuide({
+  frame,
+  dim,
+}: {
+  frame: { left: number; width: number; top: `${number}%`; bottom: number };
+  dim: boolean;
+}) {
   return (
-    <View pointerEvents="none" style={[styles.roi, dim && styles.roiDim]}>
+    <View pointerEvents="none" style={[styles.roi, frame, dim && styles.roiDim]}>
       <View style={[styles.corner, styles.tl]} />
       <View style={[styles.corner, styles.tr]} />
       <View style={[styles.corner, styles.bl]} />
@@ -379,7 +458,7 @@ const styles = StyleSheet.create({
   gateTitle: { ...type.title, fontSize: 28, lineHeight: 34, color: color.text },
   gateText: { ...type.body, color: color.textMuted },
 
-  roi: { position: 'absolute', left: '22%', right: '22%', top: '42%', bottom: '18%' },
+  roi: { position: 'absolute' },
   roiDim: { opacity: 0.35 },
   corner: { position: 'absolute', width: CORNER, height: CORNER, borderColor: 'rgba(242,182,50,0.85)' },
   tl: { top: 0, left: 0, borderTopWidth: 2, borderLeftWidth: 2, borderTopLeftRadius: 6 },
@@ -402,7 +481,28 @@ const styles = StyleSheet.create({
   pillMono: { fontFamily: font.mono, fontSize: 14, color: color.text, fontVariant: ['tabular-nums'] },
   recDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: color.danger },
 
-  rail: { position: 'absolute', top: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', gap: 6 },
+  rail: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: RAIL_WIDTH,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: space.sm,
+  },
+  lensGroup: { gap: 6, alignItems: 'center', marginBottom: space.xs },
+  lensButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  lensText: { ...type.footnote, fontWeight: '600', color: color.text },
+  lensTextActive: { color: color.accent },
+  afButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 17,
+    marginTop: space.xs,
+  },
   recordOuter: { width: 78, height: 78, borderRadius: 39, alignItems: 'center', justifyContent: 'center' },
   recordInner: { width: 58, height: 58, borderRadius: 29, backgroundColor: color.danger },
   stopInner: { width: 30, height: 30, borderRadius: 7, backgroundColor: color.danger },
