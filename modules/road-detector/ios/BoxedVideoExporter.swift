@@ -83,9 +83,13 @@ enum BoxedVideoExporter {
 
     var k = 0                       // index of the latest log line at or before the frame time
     var lastReport = -1.0
+    var firstPTS: CMTime?           // log times count from the first recorded frame
+    var stoppedEarly = false
     while let sample = readerOut.copyNextSampleBuffer() {
       guard let pb = CMSampleBufferGetImageBuffer(sample) else { continue }
-      let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+      let raw = CMSampleBufferGetPresentationTimeStamp(sample)
+      if firstPTS == nil { firstPTS = raw }
+      let pts = CMTimeSubtract(raw, firstPTS!)
       let t = CMTimeGetSeconds(pts)
       while k + 1 < frames.count && frames[k + 1].t <= t { k += 1 }
       // Show the boxes from the last checked frame, if it is recent (≤ 0.3 s old).
@@ -93,10 +97,11 @@ enum BoxedVideoExporter {
         draw(frames[k].boxes, on: pb, upsideDown: upsideDown)
       }
       while !input.isReadyForMoreMediaData { usleep(2000) }
-      if !adaptor.append(pb, withPresentationTime: pts) { break }
+      if !adaptor.append(pb, withPresentationTime: pts) { stoppedEarly = true; break }
       let p = t / duration
       if p - lastReport >= 0.02 { lastReport = p; progress(min(p, 1)) }
     }
+    if stoppedEarly { reader.cancelReading() }
     input.markAsFinished()
     let sem = DispatchSemaphore(value: 0)
     writer.finishWriting { sem.signal() }
@@ -139,7 +144,7 @@ enum BoxedVideoExporter {
       NSAttributedString.Key(kCTFontAttributeName as String): font,
       NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1),
     ]
-    let ctLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+    let ctLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs) as CFAttributedString)
     let bounds = CTLineGetBoundsWithOptions(ctLine, [])
     let pad: CGFloat = 4
     let bw = bounds.width + 2 * pad, bh = fontSize + 2 * pad

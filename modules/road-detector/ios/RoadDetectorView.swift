@@ -16,7 +16,9 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private let session = AVCaptureSession()
   private let sessionQueue = DispatchQueue(label: "road-detector.session")
   private let captureQueue = DispatchQueue(label: "road-detector.capture")
-  private let inferenceQueue = DispatchQueue(label: "road-detector.inference")
+  // One model request is shared by all views, so all views share one inference queue.
+  private static let sharedInferenceQueue = DispatchQueue(label: "road-detector.inference")
+  private var inferenceQueue: DispatchQueue { RoadDetectorView.sharedInferenceQueue }
   private let videoOutput = AVCaptureVideoDataOutput()
   private var videoInput: AVCaptureDeviceInput?
   private let previewLayer: AVCaptureVideoPreviewLayer
@@ -24,7 +26,6 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
 
   private static var sharedDetector: Detector?
   private static let detectorLock = NSLock()
-  private var detector: Detector { RoadDetectorView.loadDetector() }
   private let counter = PotholeCounter()
 
   // Shared between threads, guarded by `lock`.
@@ -39,7 +40,11 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private var active = true
   private var lensType = "AVCaptureDeviceTypeBuiltInWideAngleCamera"
   private var focusLocked = false
-  var confidence: Float = 0.25 { didSet { detector.confidence = confidence } }
+  var confidence: Float {
+    get { lock.lock(); defer { lock.unlock() }; return confidenceValue }
+    set { lock.lock(); confidenceValue = newValue; lock.unlock() }
+  }
+  private var confidenceValue: Float = 0.25
   var showBoxes = true
   var upsideDown: Bool {
     get { lock.lock(); defer { lock.unlock() }; return upsideDownValue }
@@ -68,6 +73,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     layer.addSublayer(overlay)
     NotificationCenter.default.addObserver(self, selector: #selector(thermalChanged),
                                            name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+    // Load the model off the main thread (the first load can take a second or more).
+    DispatchQueue.global(qos: .userInitiated).async { _ = RoadDetectorView.loadDetector() }
   }
 
   deinit {
@@ -85,6 +92,13 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     return d
   }
 
+  /// The model if it has finished loading; nil while it is still loading. Never blocks.
+  static func peekDetector() -> Detector? {
+    guard detectorLock.try() else { return nil }
+    defer { detectorLock.unlock() }
+    return sharedDetector
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     CATransaction.begin()
@@ -97,6 +111,11 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    if window == nil {
+      // Leaving the screen while recording: close the ride properly so the video plays.
+      lock.lock(); let rec = recorder; recorder = nil; lock.unlock()
+      rec?.finish { _ in }
+    }
     updateRunning()
   }
 
@@ -179,9 +198,17 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     DispatchQueue.main.async { self.applyPreviewRotation() }
   }
 
+  /// Standard stabilisation steadies the recording on a vibrating mount. It is applied to the
+  /// preview too, so the on-screen picture has the same crop as the frames the boxes come from.
   private func applyStabilization() {
-    guard let conn = videoOutput.connection(with: .video), conn.isVideoStabilizationSupported else { return }
-    conn.preferredVideoStabilizationMode = .standard
+    if let conn = videoOutput.connection(with: .video), conn.isVideoStabilizationSupported {
+      conn.preferredVideoStabilizationMode = .standard
+    }
+    DispatchQueue.main.async {
+      if let conn = self.previewLayer.connection, conn.isVideoStabilizationSupported {
+        conn.preferredVideoStabilizationMode = .standard
+      }
+    }
   }
 
   /// 30 fps is enough for the model and keeps the recording small.
@@ -236,18 +263,20 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     let skip = busy || (hot && skipToggle)
     if !skip { busy = true }
     let flip = rec != nil ? recordingUpsideDown : upsideDownValue
+    let conf = confidenceValue
     lock.unlock()
 
     rec?.append(sampleBuffer)
     if skip { return }
-    guard detector.isLoaded, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+    guard let model = RoadDetectorView.peekDetector(), model.isLoaded,
+          let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else {
       lock.lock(); busy = false; lock.unlock()
       return
     }
     let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
     inferenceQueue.async {
       let t0 = CACurrentMediaTime()
-      let dets = self.detector.detect(pb, upsideDown: flip)
+      let dets = model.detect(pb, upsideDown: flip, minConfidence: conf)
       let ms = (CACurrentMediaTime() - t0) * 1000
       rec?.logDetections(dets, at: pts)
       self.counter.update(dets, time: CMTimeGetSeconds(pts))   // counter lives on inferenceQueue
@@ -324,10 +353,10 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     case .critical: thermal = "critical"
     @unknown default: thermal = "unknown"
     }
-    let d = detector
+    let d = RoadDetectorView.peekDetector()
     var payload: [String: Any] = [
-      "modelLoaded": d.isLoaded,
-      "modelName": d.modelName,
+      "modelLoaded": d?.isLoaded ?? false,
+      "modelName": d?.modelName ?? "loading",
       "running": running,
       "fps": (fps * 10).rounded() / 10,
       "inferenceMs": (inferMs * 10).rounded() / 10,
@@ -335,7 +364,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "potholes": potholeCount,
       "recording": recording,
     ]
-    if let err = d.loadError { payload["modelError"] = err }
+    if let err = d?.loadError { payload["modelError"] = err }
     onStatus(payload)
   }
 
@@ -354,7 +383,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     let size = frameSize
     let rec = try RideRecorder(width: Int(size.width), height: Int(size.height), upsideDown: flip, meta: [
       "lens": lensType,
-      "model": detector.modelName,
+      "model": RoadDetectorView.peekDetector()?.modelName ?? "loading",
       "confidence": Double(confidence),
       "focus_locked": focusLocked,
       "app": "Road Monitor",

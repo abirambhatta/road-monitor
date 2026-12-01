@@ -33,9 +33,6 @@ final class Detector {
   private var inputW: Float = 640
   private var inputH: Float = 640
 
-  /// Lowest confidence kept.
-  var confidence: Float = 0.25
-
   var isLoaded: Bool { request != nil }
 
   init() {
@@ -83,7 +80,7 @@ final class Detector {
 
   /// Runs the model. `upsideDown` = the phone is held so the camera image is rotated 180°.
   /// Returned boxes are in buffer coordinates either way.
-  func detect(_ pixelBuffer: CVPixelBuffer, upsideDown: Bool) -> [Detection] {
+  func detect(_ pixelBuffer: CVPixelBuffer, upsideDown: Bool, minConfidence: Float) -> [Detection] {
     guard let request else { return [] }
     let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: upsideDown ? .down : .up, options: [:])
     do {
@@ -93,10 +90,10 @@ final class Detector {
     }
     guard let obs = request.results?.first as? VNCoreMLFeatureValueObservation,
           let arr = obs.featureValue.multiArrayValue else { return [] }
-    return parse(arr, upsideDown: upsideDown)
+    return parse(arr, upsideDown: upsideDown, minConfidence: minConfidence)
   }
 
-  private func parse(_ arr: MLMultiArray, upsideDown: Bool) -> [Detection] {
+  private func parse(_ arr: MLMultiArray, upsideDown: Bool, minConfidence: Float) -> [Detection] {
     let shape = arr.shape.map { $0.intValue }
     let strides = arr.strides.map { $0.intValue }
     guard shape.count >= 2, shape[shape.count - 1] >= 6 else { return [] }
@@ -117,7 +114,7 @@ final class Detector {
     var out: [Detection] = []
     for r in 0..<rows {
       let conf = value(r, 4)
-      if conf < confidence { continue }
+      if conf < minConfidence { continue }
       var x1 = CGFloat(value(r, 0) / inputW), y1 = CGFloat(value(r, 1) / inputH)
       var x2 = CGFloat(value(r, 2) / inputW), y2 = CGFloat(value(r, 3) / inputH)
       if upsideDown {

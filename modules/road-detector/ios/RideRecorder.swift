@@ -34,6 +34,9 @@ final class RideRecorder {
     self.upsideDown = upsideDown
 
     writer = try AVAssetWriter(outputURL: videoURL, fileType: .mov)
+    // Write the movie in 10 s fragments so a ride still plays (up to the last fragment)
+    // if the app is killed or the phone shuts down from heat before Stop.
+    writer.movieFragmentInterval = CMTime(seconds: 10, preferredTimescale: 600)
     input = AVAssetWriterInput(mediaType: .video, outputSettings: [
       AVVideoCodecKey: AVVideoCodecType.h264,
       AVVideoWidthKey: width,
