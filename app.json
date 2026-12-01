@@ -8,7 +8,12 @@
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.fyp.roadmonitor"
+      "bundleIdentifier": "com.fyp.roadmonitor",
+      "infoPlist": {
+        "NSPhotoLibraryAddUsageDescription": "Road Monitor saves the ride video with the detected potholes marked to your Photos.",
+        "UIFileSharingEnabled": true,
+        "LSSupportsOpeningDocumentsInPlace": true
+      }
     },
     "android": {
       "adaptiveIcon": {

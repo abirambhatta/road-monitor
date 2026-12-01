@@ -10,6 +10,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import {
+  getAvailableLenses,
+  isRoadDetectorAvailable,
+  RoadDetectorView,
+  type DetectorStatus,
+  type RecordingFinished,
+  type RoadDetectorHandle,
+} from '../../modules/road-detector';
 import { Glass, GlassButton, GlassGroup } from '../components/glass';
 import { VEHICLE_SYMBOL } from '../components/ui';
 import { ACTIVE_VEHICLE_ID, findVehicle } from '../data/demo';
@@ -71,12 +79,23 @@ export default function InspectScreen() {
   const lastPoint = useRef<GeoPoint | null>(null);
   const watcher = useRef<Location.LocationSubscription | null>(null);
   const camera = useRef<CameraView>(null);
-  const [lenses, setLenses] = useState<string[]>([DEFAULT_LENS]);
+  const [lenses, setLenses] = useState<string[]>(() => {
+    // The native detector reports this phone's lenses straight away; CameraView only once ready.
+    const found = isRoadDetectorAvailable ? getAvailableLenses() : [];
+    const types = LENSES.map((l) => l.deviceType).filter((t) => found.includes(t));
+    return types.length ? types : [DEFAULT_LENS];
+  });
   const [lens, setLens] = useState(DEFAULT_LENS);
   // Focus lock: road distance barely changes while riding, so a locked focus
   // avoids the autofocus "hunting" that blurs frames. Locks itself on Start.
   const [focusLocked, setFocusLocked] = useState(false);
   const focusBeforeStart = useRef(false);
+  // On-device detector (native module). Null fields until the first status arrives.
+  const detector = useRef<RoadDetectorHandle>(null);
+  const [status, setStatus] = useState<DetectorStatus | null>(null);
+  /** After Stop: the boxed copy of the ride is being made (0–1), then a short result line. */
+  const [saving, setSaving] = useState<number | null>(null);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
 
   const side = useLandscapeSide(focused);
   const vehicle = findVehicle(ACTIVE_VEHICLE_ID);
@@ -139,6 +158,9 @@ export default function InspectScreen() {
     setFocusLocked(true);
     setInspecting(true);
     setHudVisible(true);
+    setSavedNote(null);
+    // Record the ride (clean video + the model's boxes) when the detector is in this build.
+    detector.current?.startRecording().catch((e: Error) => setSavedNote(`Recording failed: ${e.message}`));
 
     const { status } = await Location.requestForegroundPermissionsAsync();
     if (status !== 'granted') {
@@ -173,7 +195,33 @@ export default function InspectScreen() {
     setInspecting(false);
     setHudVisible(true);
     setGps({ kind: 'off' });
+    if (detector.current) {
+      detector.current
+        .stopRecording()
+        .then((r) => {
+          if (r.stopped) setSaving(0);
+        })
+        .catch((e: Error) => setSavedNote(`Recording failed: ${e.message}`));
+    }
   };
+
+  const onRecordingFinished = (r: RecordingFinished) => {
+    setSaving(null);
+    if (r.error) setSavedNote(`Video with boxes failed: ${r.error}`);
+    else if (r.savedToPhotos) setSavedNote(`Saved to Photos · ${r.potholes ?? 0} pothole(s) counted`);
+    else setSavedNote(`Saved in Files › Road Monitor${r.photosError ? ` (${r.photosError})` : ''}`);
+  };
+
+  const modelChip: { text: string; dot: string } = !isRoadDetectorAvailable
+    ? { text: 'Model not in this build', dot: color.textFaint }
+    : !status
+      ? { text: 'Model starting…', dot: color.textFaint }
+      : !status.modelLoaded
+        ? { text: status.modelError ?? 'No model', dot: color.danger }
+        : {
+            text: `Model ${status.fps.toFixed(0)} fps${status.thermal === 'serious' || status.thermal === 'critical' ? ' · hot' : ''}`,
+            dot: status.thermal === 'serious' || status.thermal === 'critical' ? color.accent : color.ok,
+          };
 
   if (!permission) return <View style={styles.fill} />;
 
@@ -235,7 +283,20 @@ export default function InspectScreen() {
 
   return (
     <View style={styles.fill}>
-      {focused ? (
+      {focused && RoadDetectorView ? (
+        <RoadDetectorView
+          ref={detector}
+          style={StyleSheet.absoluteFill}
+          active={focused}
+          lens={lens}
+          focusLocked={focusLocked}
+          upsideDown={side === -90}
+          confidence={0.25}
+          onStatus={(e) => setStatus(e.nativeEvent)}
+          onExportProgress={(e) => setSaving(e.nativeEvent.progress)}
+          onRecordingFinished={(e) => onRecordingFinished(e.nativeEvent)}
+        />
+      ) : focused ? (
         <CameraView
           ref={camera}
           style={StyleSheet.absoluteFill}
@@ -265,7 +326,7 @@ export default function InspectScreen() {
           {showControls ? (
             <GlassGroup style={styles.status} spacing={6}>
               <GpsChip gps={gps} />
-              <Chip symbol="cpu" text="Model not loaded" dot={color.textFaint} />
+              <Chip symbol="cpu" text={modelChip.text} dot={modelChip.dot} />
               <Chip
                 symbol={vehicle ? VEHICLE_SYMBOL[vehicle.vehicle] : 'questionmark'}
                 text={`${vehicle?.name ?? 'No vehicle'}${vehicle && !vehicle.calibrated ? ' · not calibrated' : ''}`}
@@ -333,7 +394,7 @@ export default function InspectScreen() {
                       label="Speed"
                       value={gps.kind === 'fix' && gps.speedKmh != null ? `${Math.round(gps.speedKmh)} km/h` : '— km/h'}
                     />
-                    <Readout label="Found" value="0" />
+                    <Readout label="Potholes" value={String(status?.potholes ?? 0)} />
                   </View>
                   <Text style={styles.coords} numberOfLines={1}>
                     {gps.kind === 'fix'
@@ -348,9 +409,16 @@ export default function InspectScreen() {
               /* Idle hint */
               <View pointerEvents="none" style={[styles.anchor, { left, bottom }]}>
                 <Glass style={styles.hint}>
-                  <SymbolView name="iphone.landscape" size={16} tintColor={color.textMuted} />
+                  <SymbolView
+                    name={saving != null ? 'arrow.down.circle' : 'iphone.landscape'}
+                    size={16}
+                    tintColor={color.textMuted}
+                  />
                   <Text style={styles.hintText}>
-                    Mount in landscape · road in the frame · preview only, no model yet
+                    {saving != null
+                      ? `Saving the video with boxes… ${Math.round(saving * 100)}%`
+                      : (savedNote ??
+                        `Mount in landscape · road in the frame${status?.modelLoaded ? '' : ' · preview only, no model'}`)}
                   </Text>
                 </Glass>
               </View>

@@ -1,0 +1,7 @@
+{
+  "name": "road-detector",
+  "version": "0.1.0",
+  "description": "On-device road damage detection, camera and ride recording (iOS)",
+  "main": "index.ts",
+  "private": true
+}

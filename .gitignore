@@ -39,3 +39,7 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Detector model: fetched and compiled by the CI build, never stored in git
+modules/road-detector/ios/Models/*.mlmodelc
+modules/road-detector/ios/Models/*.mlpackage

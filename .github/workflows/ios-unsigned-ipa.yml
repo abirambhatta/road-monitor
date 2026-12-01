@@ -62,6 +62,24 @@ jobs:
       - name: Install JS dependencies
         run: npm ci
 
+      # The detector model is not stored in git. It is attached to a GitHub release
+      # (tag below) as RoadDetector.mlpackage.zip, downloaded here and compiled to
+      # .mlmodelc for the app bundle. Without that release the app still builds and
+      # the Inspect screen says there is no model.
+      - name: Fetch and compile the detector model (optional)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL_TAG: model-yolo26n-nepal-ep12
+        run: |
+          mkdir -p modules/road-detector/ios/Models "$RUNNER_TEMP/model"
+          if gh release download "$MODEL_TAG" -R "$GITHUB_REPOSITORY" -p 'RoadDetector.mlpackage.zip' -D "$RUNNER_TEMP/model"; then
+            (cd "$RUNNER_TEMP/model" && unzip -q RoadDetector.mlpackage.zip)
+            xcrun coremlcompiler compile "$RUNNER_TEMP/model/RoadDetector.mlpackage" modules/road-detector/ios/Models/
+            ls -la modules/road-detector/ios/Models/
+          else
+            echo "::warning::No release '$MODEL_TAG' with RoadDetector.mlpackage.zip; building without the detector model."
+          fi
+
       - name: Generate native iOS project (expo prebuild, runs pod install)
         # Optional repo secret. When set, app.config.ts adds Google Maps to the
         # build; when missing, the Map tab shows a "not configured" state.
