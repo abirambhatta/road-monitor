@@ -51,6 +51,8 @@ export type RoadDetectorViewProps = ViewProps & {
 export type RoadDetectorHandle = {
   /** Starts recording the ride; resolves with the ride folder path. */
   startRecording(): Promise<string>;
+  /** Adds a GPS fix to the ride being recorded (gps.jsonl); ignored when not recording. */
+  logLocation(lat: number, lon: number, accuracy: number | null, speed: number | null, unixMs: number): Promise<void>;
   /** Stops; resolves once the clean video is saved. The boxed copy follows via onRecordingFinished. */
   stopRecording(): Promise<RecordingStopped>;
 };

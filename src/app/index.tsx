@@ -178,6 +178,10 @@ export default function InspectScreen() {
         };
         const speed = loc.coords.speed;
         setGps({ kind: 'fix', point, speedKmh: speed != null && speed >= 0 ? speed * 3.6 : null });
+        // Saved with the ride so detections can be placed on the map afterwards.
+        detector.current
+          ?.logLocation(point.latitude, point.longitude, loc.coords.accuracy ?? null, speed ?? null, loc.timestamp)
+          .catch(() => {});
         // Only count distance from reasonably accurate fixes.
         if (lastPoint.current && (point.accuracyM ?? 99) <= 25) {
           setDistance((d) => d + distanceM(lastPoint.current as GeoPoint, point));

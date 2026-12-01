@@ -398,6 +398,14 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     return rec.folder.path
   }
 
+  /// Main thread. Adds a GPS fix to the ride being recorded (ignored when not recording).
+  func logLocation(lat: Double, lon: Double, accuracy: Double?, speed: Double?, unixMs: Double) {
+    lock.lock()
+    let rec = recorder
+    lock.unlock()
+    rec?.logLocation(lat: lat, lon: lon, accuracy: accuracy, speed: speed, unixMs: unixMs)
+  }
+
   /// Finishes the clean video at once (resolves the promise), then makes the boxed copy and
   /// saves it to Photos in the background, reporting through events.
   func stopRecording(_ promise: Promise) {

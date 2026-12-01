@@ -46,6 +46,10 @@ public final class RoadDetectorModule: Module {
         try view.startRecording()
       }.runOnQueue(.main)
 
+      AsyncFunction("logLocation") { (view: RoadDetectorView, lat: Double, lon: Double, accuracy: Double?, speed: Double?, unixMs: Double) in
+        view.logLocation(lat: lat, lon: lon, accuracy: accuracy, speed: speed, unixMs: unixMs)
+      }.runOnQueue(.main)
+
       AsyncFunction("stopRecording") { (view: RoadDetectorView, promise: Promise) in
         view.stopRecording(promise)
       }.runOnQueue(.main)

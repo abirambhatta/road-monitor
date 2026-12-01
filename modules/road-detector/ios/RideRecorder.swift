@@ -4,13 +4,17 @@ import Foundation
 /// Records one ride into its own folder:
 ///   clean.mov         the camera video as it came in (no boxes), for training later
 ///   detections.jsonl  one line per checked frame: time (s from start) + the model's boxes
-///   ride.json         lens, model, start time, frame size, orientation
+///   gps.jsonl         one line per GPS fix from the app: unix time, t (s from start), lat, lon, accuracy, speed
+///   ride.json         lens, model, start time, first-frame time, frame size, orientation
 /// Video frames are appended on the capture queue; detection lines arrive from the
 /// inference queue and are written on a private queue.
 final class RideRecorder {
   let folder: URL
   let videoURL: URL
   let logURL: URL
+  let gpsURL: URL
+  private let metaURL: URL
+  private var meta: [String: Any] = [:]
   let upsideDown: Bool
 
   private let writer: AVAssetWriter
@@ -18,6 +22,9 @@ final class RideRecorder {
   private let logQueue = DispatchQueue(label: "road-detector.log")
   private let lock = NSLock()
   private var log: FileHandle?
+  private var gps: FileHandle?
+  /// Wall-clock time (s since 1970) of the first recorded frame: links GPS fixes to video time.
+  private var firstFrameUnix: Double?
   private var startPTS: CMTime = .invalid
   private var finishing = false
   private(set) var framesWritten = 0
@@ -31,6 +38,8 @@ final class RideRecorder {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     videoURL = folder.appendingPathComponent("clean.mov")
     logURL = folder.appendingPathComponent("detections.jsonl")
+    gpsURL = folder.appendingPathComponent("gps.jsonl")
+    metaURL = folder.appendingPathComponent("ride.json")
     self.upsideDown = upsideDown
 
     writer = try AVAssetWriter(outputURL: videoURL, fileType: .mov)
@@ -54,6 +63,8 @@ final class RideRecorder {
 
     FileManager.default.createFile(atPath: logURL.path, contents: nil)
     log = try FileHandle(forWritingTo: logURL)
+    FileManager.default.createFile(atPath: gpsURL.path, contents: nil)
+    gps = try FileHandle(forWritingTo: gpsURL)
 
     var info = meta
     info["started"] = ISO8601DateFormatter().string(from: Date())
@@ -61,8 +72,13 @@ final class RideRecorder {
     info["height"] = height
     info["upside_down"] = upsideDown
     info["box_coordinates"] = "normalised 0-1 in the stored video frame (before the playback rotation), x right, y down"
-    let data = try JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys])
-    try data.write(to: folder.appendingPathComponent("ride.json"))
+    self.meta = info
+    try writeMeta()
+  }
+
+  private func writeMeta() throws {
+    let data = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
+    try data.write(to: metaURL)
   }
 
   /// Capture queue.
@@ -74,6 +90,7 @@ final class RideRecorder {
       guard writer.startWriting() else { return }
       writer.startSession(atSourceTime: pts)
       startPTS = pts
+      firstFrameUnix = Date().timeIntervalSince1970
     }
     guard writer.status == .writing, input.isReadyForMoreMediaData else { return }
     if input.append(sampleBuffer) { framesWritten += 1 }
@@ -99,14 +116,38 @@ final class RideRecorder {
     }
   }
 
+  /// Main thread (from the app's location watcher). `unixMs` is the fix's own timestamp.
+  func logLocation(lat: Double, lon: Double, accuracy: Double?, speed: Double?, unixMs: Double) {
+    lock.lock()
+    let first = firstFrameUnix
+    lock.unlock()
+    var line: [String: Any] = ["unix_ms": unixMs, "lat": lat, "lon": lon]
+    if let first { line["t"] = ((unixMs / 1000 - first) * 1000).rounded() / 1000 }
+    if let accuracy { line["accuracy_m"] = accuracy }
+    if let speed, speed >= 0 { line["speed_mps"] = speed }
+    logQueue.async { [weak self] in
+      guard let self, let handle = self.gps,
+            var data = try? JSONSerialization.data(withJSONObject: line) else { return }
+      data.append(0x0A)
+      handle.write(data)
+    }
+  }
+
   func finish(_ done: @escaping (Error?) -> Void) {
     lock.lock()
     finishing = true
     let status = writer.status
+    let first = firstFrameUnix
     lock.unlock()
     logQueue.sync {
       try? log?.close()
       log = nil
+      try? gps?.close()
+      gps = nil
+      if let first {
+        meta["first_frame_unix"] = first
+        try? writeMeta()
+      }
     }
     guard status == .writing else {
       done(writer.error ?? NSError(domain: "RoadDetector", code: 2, userInfo: [NSLocalizedDescriptionKey: "No video frames were recorded"]))
