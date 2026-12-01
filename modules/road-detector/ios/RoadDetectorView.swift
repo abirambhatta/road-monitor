@@ -385,6 +385,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "lens": lensType,
       "model": RoadDetectorView.peekDetector()?.modelName ?? "loading",
       "confidence": Double(confidence),
+      "model_input": "letterbox 640x640, grey 114",
       "focus_locked": focusLocked,
       "app": "Road Monitor",
     ])

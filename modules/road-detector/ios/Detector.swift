@@ -1,3 +1,4 @@
+import CoreImage
 import CoreML
 import Foundation
 import Vision
@@ -23,6 +24,11 @@ struct Detection {
 ///
 /// The model is the Ultralytics end-to-end export: input `image` (640 × 640, scaling built in),
 /// output [1, 300, 6] = x1, y1, x2, y2 (input pixels), confidence, class id. It needs no NMS.
+///
+/// Each frame is letterboxed (scaled to fit, centred, grey 114 padding) like Ultralytics does in
+/// training. Squeezing 16:9 to a square instead (Vision scaleFill, app v0.4) cut what the model
+/// found on a held-out Kathmandu road test from 47 to 14 of 49 manholes and from 52 to 14 of 79
+/// cracks; a 640 × 640 letterbox gave 43 and 61.
 final class Detector {
   static let classNames = ["pothole", "alligator_crack", "crack", "patch", "manhole"]
   static func className(_ i: Int) -> String { i >= 0 && i < classNames.count ? classNames[i] : "class \(i)" }
@@ -32,6 +38,12 @@ final class Detector {
   private var request: VNCoreMLRequest?
   private var inputW: Float = 640
   private var inputH: Float = 640
+  private let ciContext = CIContext(options: [.cacheIntermediates: false])
+  private let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
+  private var pool: CVPixelBufferPool?
+
+  /// Where the camera frame sits inside the model's input square (model pixels).
+  private struct Placement { let x: Float; let y: Float; let w: Float; let h: Float }
 
   var isLoaded: Bool { request != nil }
 
@@ -54,8 +66,8 @@ final class Detector {
       }
       let vn = try VNCoreMLModel(for: ml)
       let req = VNCoreMLRequest(model: vn)
-      // The whole frame is squeezed to 640 × 640, so model coordinates map straight back
-      // to the full frame (box x / 640 = fraction of the frame width).
+      // Frames are letterboxed to exactly the input size first (see letterbox), so Vision
+      // has nothing left to scale.
       req.imageCropAndScaleOption = .scaleFill
       request = req
       modelName = url.deletingPathExtension().lastPathComponent
@@ -81,8 +93,8 @@ final class Detector {
   /// Runs the model. `upsideDown` = the phone is held so the camera image is rotated 180°.
   /// Returned boxes are in buffer coordinates either way.
   func detect(_ pixelBuffer: CVPixelBuffer, upsideDown: Bool, minConfidence: Float) -> [Detection] {
-    guard let request else { return [] }
-    let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: upsideDown ? .down : .up, options: [:])
+    guard let request, let boxed = letterbox(pixelBuffer, upsideDown: upsideDown) else { return [] }
+    let handler = VNImageRequestHandler(cvPixelBuffer: boxed.buffer, orientation: .up, options: [:])
     do {
       try handler.perform([request])
     } catch {
@@ -90,10 +102,44 @@ final class Detector {
     }
     guard let obs = request.results?.first as? VNCoreMLFeatureValueObservation,
           let arr = obs.featureValue.multiArrayValue else { return [] }
-    return parse(arr, upsideDown: upsideDown, minConfidence: minConfidence)
+    return parse(arr, place: boxed.place, upsideDown: upsideDown, minConfidence: minConfidence)
   }
 
-  private func parse(_ arr: MLMultiArray, upsideDown: Bool, minConfidence: Float) -> [Detection] {
+  /// Renders the frame (turned 180° when `upsideDown`) into a model-sized BGRA buffer:
+  /// scaled to fit, centred, grey 114 around it. Returns the buffer and where the frame sits.
+  private func letterbox(_ pb: CVPixelBuffer, upsideDown: Bool) -> (buffer: CVPixelBuffer, place: Placement)? {
+    let side = CGSize(width: CGFloat(inputW), height: CGFloat(inputH))
+    if pool == nil {
+      let attrs: [String: Any] = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey as String: Int(side.width),
+        kCVPixelBufferHeightKey as String: Int(side.height),
+        kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+      ]
+      CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
+    }
+    guard let pool else { return nil }
+    var out: CVPixelBuffer?
+    CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &out)
+    guard let out else { return nil }
+
+    var img = CIImage(cvPixelBuffer: pb)
+    if upsideDown { img = img.oriented(.down) }
+    img = img.transformed(by: CGAffineTransform(translationX: -img.extent.minX, y: -img.extent.minY))
+    let w = img.extent.width, h = img.extent.height
+    guard w > 0, h > 0 else { return nil }
+    let k = min(side.width / w, side.height / h)
+    let nw = w * k, nh = h * k
+    // Centred, so the padding is the same on both sides and CI's bottom-left origin doesn't matter.
+    let px = ((side.width - nw) / 2).rounded(.down), py = ((side.height - nh) / 2).rounded(.down)
+    img = img.transformed(by: CGAffineTransform(scaleX: k, y: k).concatenating(CGAffineTransform(translationX: px, y: py)))
+    let grey = CIImage(color: CIColor(red: 114 / 255, green: 114 / 255, blue: 114 / 255))
+      .cropped(to: CGRect(origin: .zero, size: side))
+    ciContext.render(img.composited(over: grey), to: out, bounds: CGRect(origin: .zero, size: side), colorSpace: rgb)
+    return (buffer: out, place: Placement(x: Float(px), y: Float(py), w: Float(nw), h: Float(nh)))
+  }
+
+  private func parse(_ arr: MLMultiArray, place: Placement, upsideDown: Bool, minConfidence: Float) -> [Detection] {
     let shape = arr.shape.map { $0.intValue }
     let strides = arr.strides.map { $0.intValue }
     guard shape.count >= 2, shape[shape.count - 1] >= 6 else { return [] }
@@ -115,10 +161,11 @@ final class Detector {
     for r in 0..<rows {
       let conf = value(r, 4)
       if conf < minConfidence { continue }
-      var x1 = CGFloat(value(r, 0) / inputW), y1 = CGFloat(value(r, 1) / inputH)
-      var x2 = CGFloat(value(r, 2) / inputW), y2 = CGFloat(value(r, 3) / inputH)
+      // Model pixels -> fraction of the (possibly turned) frame: remove the padding, then scale.
+      var x1 = CGFloat((value(r, 0) - place.x) / place.w), y1 = CGFloat((value(r, 1) - place.y) / place.h)
+      var x2 = CGFloat((value(r, 2) - place.x) / place.w), y2 = CGFloat((value(r, 3) - place.y) / place.h)
       if upsideDown {
-        // Vision gives coordinates in the upright (rotated) image; turn them back.
+        // The model saw the frame turned 180°; turn the coordinates back to the buffer's.
         (x1, x2) = (1 - x2, 1 - x1)
         (y1, y2) = (1 - y2, 1 - y1)
       }
