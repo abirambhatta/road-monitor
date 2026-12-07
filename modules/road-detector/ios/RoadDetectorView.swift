@@ -40,6 +40,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   // Props
   private var active = true
   private var lensType = "AVCaptureDeviceTypeBuiltInWideAngleCamera"
+  private var strongStabilization = true   // strongest mode the camera format offers; false = standard
+  private var stabilizationName = "off"     // the mode that is really active, for the status and ride.json
   private var focusLocked = false
   var confidence: Float {
     get { lock.lock(); defer { lock.unlock() }; return confidenceValue }
@@ -127,6 +129,14 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     updateRunning()
   }
 
+  /// "strong" (default) = the strongest stabilisation the camera format offers; "standard" = the light one.
+  func setStabilization(_ value: String?) {
+    let strong = (value ?? "strong") != "standard"
+    guard strong != strongStabilization else { return }
+    strongStabilization = strong
+    if configured { sessionQueue.async { self.applyStabilization() } }
+  }
+
   func setLens(_ type: String?) {
     let t = type ?? "AVCaptureDeviceTypeBuiltInWideAngleCamera"
     guard t != lensType || !configured else { return }
@@ -173,8 +183,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     videoOutput.alwaysDiscardsLateVideoFrames = true
     videoOutput.setSampleBufferDelegate(self, queue: captureQueue)
     if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
-    applyStabilization()
     session.commitConfiguration()
+    applyStabilization()   // after commit: the camera format chosen by the preset is active only then
     applyFrameRate()
     applyFocus()
     configured = true
@@ -192,23 +202,54 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     } else if let old = videoInput, session.canAddInput(old) {
       session.addInput(old)
     }
-    applyStabilization()
     session.commitConfiguration()
+    applyStabilization()
     applyFrameRate()
     applyFocus()
     DispatchQueue.main.async { self.applyPreviewRotation() }
   }
 
-  /// Standard stabilisation steadies the recording on a vibrating mount. It is applied to the
-  /// preview too, so the on-screen picture has the same crop as the frames the boxes come from.
+  /// Stabilisation steadies the picture on a vibrating mount. "Strong" asks for the strongest mode the
+  /// active camera format supports (iOS 18 enhanced extended cinematic, then extended cinematic, then
+  /// cinematic), otherwise standard. Stronger modes crop the picture more and delay it slightly.
+  /// The same mode is applied to the preview, so the on-screen picture has the same crop as the frames
+  /// the boxes come from. sessionQueue.
   private func applyStabilization() {
+    var mode = AVCaptureVideoStabilizationMode.standard
+    if strongStabilization, let format = videoInput?.device.activeFormat {
+      var wanted: [AVCaptureVideoStabilizationMode] = []
+      if #available(iOS 18.0, *) { wanted.append(.cinematicExtendedEnhanced) }
+      wanted.append(.cinematicExtended)
+      wanted.append(.cinematic)
+      if let best = wanted.first(where: { format.isVideoStabilizationModeSupported($0) }) { mode = best }
+    }
     if let conn = videoOutput.connection(with: .video), conn.isVideoStabilizationSupported {
-      conn.preferredVideoStabilizationMode = .standard
+      conn.preferredVideoStabilizationMode = mode
     }
     DispatchQueue.main.async {
       if let conn = self.previewLayer.connection, conn.isVideoStabilizationSupported {
-        conn.preferredVideoStabilizationMode = .standard
+        conn.preferredVideoStabilizationMode = mode
       }
+      // The camera may fall back to another mode without an error, so report the one really in use.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        let active = self.videoOutput.connection(with: .video)?.activeVideoStabilizationMode ?? .off
+        self.stabilizationName = RoadDetectorView.name(of: active)
+        self.emitStatus(force: true)
+      }
+    }
+  }
+
+  private static func name(of mode: AVCaptureVideoStabilizationMode) -> String {
+    switch mode {
+    case .off: return "off"
+    case .standard: return "standard"
+    case .cinematic: return "cinematic"
+    case .cinematicExtended: return "cinematicExtended"
+    case .auto: return "auto"
+    default:
+      if #available(iOS 18.0, *), mode == .cinematicExtendedEnhanced { return "cinematicExtendedEnhanced" }
+      if #available(iOS 17.0, *), mode == .previewOptimized { return "previewOptimized" }
+      return "other"
     }
   }
 
@@ -365,6 +406,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "thermal": thermal,
       "potholes": potholeCount,
       "recording": recording,
+      "stabilization": stabilizationName,
     ]
     if let err = d?.loadError { payload["modelError"] = err }
     onStatus(payload)
@@ -389,6 +431,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "confidence": Double(confidence),
       "model_input": "letterbox 640x640, grey 114",
       "focus_locked": focusLocked,
+      "stabilization": stabilizationName,
       "app": "Road Monitor",
     ])
     inferenceQueue.sync { counter.reset(); stabiliser.reset() }

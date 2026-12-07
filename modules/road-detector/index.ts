@@ -16,6 +16,8 @@ export type DetectorStatus = {
   /** Potholes counted this ride (seen in at least 3 checked frames). */
   potholes: number;
   recording: boolean;
+  /** Video stabilisation really in use: off, standard, cinematic, cinematicExtended, cinematicExtendedEnhanced. */
+  stabilization?: string;
 };
 
 export type RecordingStopped =
@@ -38,6 +40,8 @@ export type RoadDetectorViewProps = ViewProps & {
   /** AVCaptureDevice type name of the back lens. */
   lens?: string;
   focusLocked?: boolean;
+  /** 'strong' (default) = the strongest stabilisation the camera offers; 'standard' = the light one. */
+  stabilization?: 'strong' | 'standard';
   /** Lowest confidence shown and recorded (default 0.25). */
   confidence?: number;
   /** The phone is held with its top to the right, so the camera image is upside down. */

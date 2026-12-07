@@ -46,6 +46,14 @@ const LENSES: { deviceType: string; label: string }[] = [
   { deviceType: 'AVCaptureDeviceTypeBuiltInTelephotoCamera', label: 'Tele' },
 ];
 const DEFAULT_LENS = 'AVCaptureDeviceTypeBuiltInWideAngleCamera';
+/** Button text for the stabilisation the camera really uses (it can fall back to a weaker mode by itself). */
+const STEADY_LABEL: Record<string, string> = {
+  cinematicExtendedEnhanced: 'STB max',
+  cinematicExtended: 'STB+',
+  cinematic: 'STB+',
+  standard: 'STB',
+  off: 'STB off',
+};
 
 /** Which way the phone is turned: +90 = top of the phone to the left,
  *  -90 = top to the right. The app itself stays portrait (like the iOS Camera
@@ -90,6 +98,8 @@ export default function InspectScreen() {
   // avoids the autofocus "hunting" that blurs frames. Locks itself on Start.
   const [focusLocked, setFocusLocked] = useState(false);
   const focusBeforeStart = useRef(false);
+  // Strong stabilisation (the strongest mode the camera offers) for a shaking mount; standard is the light one.
+  const [strongSteady, setStrongSteady] = useState(true);
   // On-device detector (native module). Null fields until the first status arrives.
   const detector = useRef<RoadDetectorHandle>(null);
   const [status, setStatus] = useState<DetectorStatus | null>(null);
@@ -294,6 +304,7 @@ export default function InspectScreen() {
           active={focused}
           lens={lens}
           focusLocked={focusLocked}
+          stabilization={strongSteady ? 'strong' : 'standard'}
           upsideDown={side === -90}
           confidence={0.25}
           onStatus={(e) => setStatus(e.nativeEvent)}
@@ -386,6 +397,21 @@ export default function InspectScreen() {
                 />
                 <Text style={[styles.lensText, focusLocked && styles.lensTextActive]}>AF</Text>
               </GlassButton>
+              {RoadDetectorView ? (
+                <GlassButton
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setStrongSteady((v) => !v);
+                  }}
+                  style={styles.afButton}
+                  tint={strongSteady ? 'rgba(242,182,50,0.28)' : undefined}
+                  accessibilityLabel={strongSteady ? 'Use standard stabilisation' : 'Use strong stabilisation'}
+                >
+                  <Text style={[styles.lensText, strongSteady && styles.lensTextActive]}>
+                    {STEADY_LABEL[status?.stabilization ?? ''] ?? 'STB'}
+                  </Text>
+                </GlassButton>
+              ) : null}
             </View>
 
             {inspecting ? (

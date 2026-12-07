@@ -29,6 +29,9 @@ public final class RoadDetectorModule: Module {
       Prop("lens") { (view: RoadDetectorView, value: String?) in
         view.setLens(value)
       }
+      Prop("stabilization") { (view: RoadDetectorView, value: String?) in
+        view.setStabilization(value)
+      }
       Prop("focusLocked") { (view: RoadDetectorView, value: Bool?) in
         view.setFocusLocked(value ?? false)
       }
