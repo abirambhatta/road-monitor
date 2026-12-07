@@ -27,6 +27,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private static var sharedDetector: Detector?
   private static let detectorLock = NSLock()
   private let counter = PotholeCounter()
+  private let stabiliser = LabelStabiliser()   // steady boxes and labels; lives on inferenceQueue
 
   // Shared between threads, guarded by `lock`.
   private let lock = NSLock()
@@ -280,13 +281,14 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       let ms = (CACurrentMediaTime() - t0) * 1000
       rec?.logDetections(dets, at: pts)
       self.counter.update(dets, time: CMTimeGetSeconds(pts))   // counter lives on inferenceQueue
+      let steady = self.stabiliser.update(dets, time: CMTimeGetSeconds(pts))
       let count = self.counter.count
       self.lock.lock(); self.busy = false; self.lock.unlock()
       DispatchQueue.main.async {
         self.inferCount += 1
         self.inferMsSum += ms
         self.potholeCount = count
-        self.draw(dets)
+        self.draw(steady)
         self.emitStatus(force: false)
       }
     }
@@ -389,7 +391,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "focus_locked": focusLocked,
       "app": "Road Monitor",
     ])
-    inferenceQueue.sync { counter.reset() }
+    inferenceQueue.sync { counter.reset(); stabiliser.reset() }
     potholeCount = 0
     lock.lock()
     recordingUpsideDown = flip

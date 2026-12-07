@@ -48,6 +48,17 @@ enum BoxedVideoExporter {
     return frames.sorted { $0.t < $1.t }
   }
 
+  /// Same steady boxes and labels as the live view (LabelStabiliser), so the saved video does not flicker.
+  /// detections.jsonl itself keeps the raw model output.
+  private static func steady(_ raw: [Frame]) -> [Frame] {
+    let stab = LabelStabiliser()
+    return raw.map { (f: Frame) -> Frame in
+      let dets = f.boxes.map { Detection(cls: $0.cls, conf: Float($0.conf), rect: $0.rect) }
+      let shown = stab.update(dets, time: f.t)
+      return Frame(t: f.t, boxes: shown.map { (cls: $0.cls, conf: Double($0.conf), rect: $0.rect) })
+    }
+  }
+
   private static func render(clean: URL, log: URL, output: URL, upsideDown: Bool, progress: (Double) -> Void) throws {
     try? FileManager.default.removeItem(at: output)
     let asset = AVURLAsset(url: clean)
@@ -56,7 +67,7 @@ enum BoxedVideoExporter {
     }
     let duration = max(CMTimeGetSeconds(asset.duration), 0.001)
     let size = track.naturalSize
-    let frames = loadLog(log)
+    let frames = steady(loadLog(log))
 
     let reader = try AVAssetReader(asset: asset)
     let readerOut = AVAssetReaderTrackOutput(track: track, outputSettings: [
