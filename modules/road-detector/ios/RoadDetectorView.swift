@@ -37,6 +37,9 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   // Shared between threads, guarded by `lock`.
   private let lock = NSLock()
   private var busy = false
+  /// The newest frame that arrived while the model was busy; it is checked as soon as the model is free
+  /// (dropping it instead caps the model at half the camera rate whenever a check takes over one frame time).
+  private var pending: Job?
   private var recorder: RideRecorder?
   private var upsideDownValue = false
   private var recordingUpsideDown = false
@@ -362,25 +365,40 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       let dims = CMVideoFormatDescriptionGetDimensions(fd)
       frameSize = CGSize(width: Int(dims.width), height: Int(dims.height))
     }
+    let pb = CMSampleBufferGetImageBuffer(sampleBuffer)
+    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
     lock.lock()
     let rec = recorder
     // When the phone is hot, check every other frame (half the camera rate).
     let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
     skipToggle.toggle()
-    let skip = busy || (hot && skipToggle)
-    if !skip { busy = true }
-    let flip = rec != nil ? recordingUpsideDown : upsideDownValue
-    let conf = confidenceValue
+    var start: Job?
+    if let pb, !(hot && skipToggle) {
+      let job = Job(pb: pb, pts: pts, flip: rec != nil ? recordingUpsideDown : upsideDownValue,
+                    conf: confidenceValue, rec: rec)
+      if busy { pending = job } else { busy = true; start = job }
+    }
     lock.unlock()
 
     rec?.append(sampleBuffer)
-    if skip { return }
-    guard let model = RoadDetectorView.peekDetector(), model.isLoaded,
-          let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-      lock.lock(); busy = false; lock.unlock()
+    if let start { run(start) }
+  }
+
+  private struct Job {
+    let pb: CVPixelBuffer
+    let pts: CMTime
+    let flip: Bool
+    let conf: Float
+    let rec: RideRecorder?
+  }
+
+  /// Checks one frame on inferenceQueue, then the frame that arrived meanwhile, if any. `busy` is set by the caller.
+  private func run(_ job: Job) {
+    guard let model = RoadDetectorView.peekDetector(), model.isLoaded else {
+      lock.lock(); busy = false; pending = nil; lock.unlock()
       return
     }
-    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+    let pb = job.pb, pts = job.pts, flip = job.flip, conf = job.conf, rec = job.rec
     inferenceQueue.async {
       let t0 = CACurrentMediaTime()
       let dets = model.detect(pb, upsideDown: flip, minConfidence: conf)
@@ -400,7 +418,12 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
         self.potholePhotos.removeAll()
       }
       let count = self.stabiliser.potholeCount
-      self.lock.lock(); self.busy = false; self.lock.unlock()
+      self.lock.lock()
+      let next = self.pending
+      self.pending = nil
+      if next == nil { self.busy = false }
+      self.lock.unlock()
+      if let next { self.run(next) }
       DispatchQueue.main.async {
         self.inferCount += 1
         self.inferMsSum += ms

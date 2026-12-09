@@ -64,9 +64,53 @@ export type RoadDetectorHandle = {
   stopRecording(): Promise<RecordingStopped>;
 };
 
+/** A saved ride, as listed by the native module (newest first). */
+export type RideSummary = {
+  name: string;
+  folder: string;
+  started?: string;
+  frameRate?: number;
+  potholes: number;
+  gpsFixes: number;
+  /** False for rides recorded before pothole records existed (9 Dec 2026). */
+  hasPotholeRecords: boolean;
+};
+
+/** One pothole record from potholes.jsonl. Position is the phone's (no camera offset yet). */
+export type PotholeRecord = {
+  id: number;
+  class: string;
+  t_first: number;
+  t_last: number;
+  t_best: number;
+  frames_seen: number;
+  conf_best: number;
+  view_clear?: boolean;
+  lat?: number;
+  lon?: number;
+  gps_method: 'interpolated' | 'nearest' | 'none';
+  gps_gap_s?: number;
+  gps_accuracy_m?: number;
+  course_deg?: number;
+  speed_mps?: number;
+  photo?: string;
+  /** Full path of the photo on this phone, if the file exists. */
+  photoPath?: string;
+};
+
+export type RideDetail = {
+  name: string;
+  folder: string;
+  potholes: PotholeRecord[];
+  track: { lat: number; lon: number; t?: number; accuracy?: number }[];
+  meta?: Record<string, unknown>;
+};
+
 type NativeModuleShape = {
   availableLenses(): string[];
   modelInfo(): { loaded: boolean; name: string; classes: string[]; error?: string };
+  listRides(): Promise<RideSummary[]>;
+  readRide(folder: string): Promise<RideDetail>;
 };
 
 const nativeModule = requireOptionalNativeModule<NativeModuleShape>('RoadDetector');
@@ -91,4 +135,13 @@ export function getModelInfo() {
   } catch {
     return null;
   }
+}
+
+/** Saved rides, newest first. Empty in builds without the native module. */
+export async function listRides(): Promise<RideSummary[]> {
+  return nativeModule ? nativeModule.listRides() : [];
+}
+
+export async function readRide(folder: string): Promise<RideDetail | null> {
+  return nativeModule ? nativeModule.readRide(folder) : null;
 }

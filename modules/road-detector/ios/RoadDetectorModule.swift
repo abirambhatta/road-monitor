@@ -20,6 +20,16 @@ public final class RoadDetectorModule: Module {
       return info
     }
 
+    /// Saved rides, newest first (for the ride map).
+    AsyncFunction("listRides") { () -> [[String: Any]] in
+      RideStore.list()
+    }
+
+    /// One saved ride: pothole records (with photo paths) and the GPS track.
+    AsyncFunction("readRide") { (folder: String) -> [String: Any] in
+      try RideStore.read(folder)
+    }
+
     View(RoadDetectorView.self) {
       Events("onStatus", "onExportProgress", "onRecordingFinished")
 

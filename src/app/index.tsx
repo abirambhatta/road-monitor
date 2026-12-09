@@ -232,7 +232,7 @@ export default function InspectScreen() {
       : !status.modelLoaded
         ? { text: status.modelError ?? 'No model', dot: color.danger }
         : {
-            text: `Model ${status.fps.toFixed(0)} fps${status.thermal === 'serious' || status.thermal === 'critical' ? ' · hot' : ''}`,
+            text: `Model ${status.fps.toFixed(0)}/s · ${status.inferenceMs.toFixed(0)} ms${status.cameraFps ? ` · cam ${Math.round(status.cameraFps)}` : ''}${status.thermal === 'serious' || status.thermal === 'critical' ? ' · hot' : ''}`,
             dot: status.thermal === 'serious' || status.thermal === 'critical' ? color.accent : color.ok,
           };
 
@@ -381,6 +381,10 @@ export default function InspectScreen() {
                 <View style={inspecting ? styles.stopInner : styles.recordInner} />
               </GlassButton>
               <Text style={styles.railLabel}>{inspecting ? 'Stop' : 'Start'}</Text>
+            </View>
+
+            {/* Small camera settings in one row at the bottom right, next to the record column */}
+            <GlassGroup style={[styles.tools, { right: right + RAIL_WIDTH + space.md, bottom }]} spacing={6}>
               <GlassButton
                 onPress={() => {
                   Haptics.selectionAsync();
@@ -427,7 +431,7 @@ export default function InspectScreen() {
                   </Text>
                 </GlassButton>
               ) : null}
-            </View>
+            </GlassGroup>
 
             {inspecting ? (
               /* Live readouts */
@@ -470,7 +474,7 @@ export default function InspectScreen() {
             )}
 
             {inspecting ? (
-              <Text pointerEvents="none" style={[styles.tapHint, { right, bottom }]}>
+              <Text pointerEvents="none" style={[styles.tapHint, { right: right + RAIL_WIDTH + space.md, bottom: bottom + 44 }]}>
                 Tap the screen to hide controls
               </Text>
             ) : null}
@@ -614,8 +618,8 @@ const styles = StyleSheet.create({
     height: 34,
     paddingHorizontal: 12,
     borderRadius: 17,
-    marginTop: space.xs,
   },
+  tools: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 6 },
   recordOuter: { width: 78, height: 78, borderRadius: 39, alignItems: 'center', justifyContent: 'center' },
   recordInner: { width: 58, height: 58, borderRadius: 29, backgroundColor: color.danger },
   stopInner: { width: 30, height: 30, borderRadius: 7, backgroundColor: color.danger },
