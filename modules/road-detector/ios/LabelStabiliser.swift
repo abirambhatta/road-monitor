@@ -17,6 +17,22 @@ import Foundation
 ///
 /// Boxes are in frame fractions (0...1), as `Detector` returns them. Not thread-safe: use from one queue.
 ///
+/// Changes on 2026-12-09 after frames of a real ride showed boxes trailing above approaching potholes, two boxes
+/// on one pothole, boxes left on empty road, and "manhole" boxes on the scooter's own front panel (these differ
+/// from the Python version, which was not changed):
+/// - a box matched in this frame is drawn where the model saw it (the raw box); smoothing is only used to
+///   predict where an object will be next (for matching and for short gaps);
+/// - matching also accepts a box that contains the predicted centre (area ratio up to 8), so a pothole that
+///   grows fast near the camera keeps one track;
+/// - a predicted (coasting) box is drawn for at most `coastS` = 0.15 s, not when it is about to leave past the
+///   vehicle's edge, and not when it overlaps a box seen in this frame;
+/// - thin boxes stuck to the vehicle's edge of the frame (`vehicleStrip`, `vehicleMaxHeight`) are ignored:
+///   that is the vehicle's own body (bonnet / fairing).
+/// Checked by replaying laptop-model detections of every frame of ride video CXSO7485 (3,968 frames) through the
+/// old and new rules (`ml/tools/box_check/`): two boxes on one object 28 → 4, drawn boxes with no model box under
+/// them 472 → 200, distance from the model's box (90th percentile) 0.42 → 0 box heights; cost: visible blinks
+/// 39 → 58. Settings were not tuned further on this one video.
+///
 /// Pothole records (added 2026-12-09, not in the Python version; they do not change the boxes drawn):
 /// for each confirmed object labelled pothole, the closest clear view is kept (the largest raw box that does
 /// not touch the frame edge). When the object is forgotten, or on `flushPotholes()`, it is handed out once as
@@ -46,6 +62,7 @@ final class LabelStabiliser {
     var vx: CGFloat = 0
     var vy: CGFloat = 0
     var last: Double
+    var raw: CGRect = .zero       // the model's box in the last matched frame
     var hits: Int = 1
     var confirmed: Bool = false
     var votes: [Int: Float]
@@ -74,14 +91,26 @@ final class LabelStabiliser {
   var distGate: CGFloat = 1.5
   var confirmHits = 3
   var coastMinHits = 4
-  var coastS = 0.25
+  var coastS = 0.15
   var maxGapS = 1.0
   var voteDecay: Float = 0.9
-  var boxAlpha: CGFloat = 0.5
+  var boxAlpha: CGFloat = 0.7
   var velBeta: CGFloat = 0.3
   var maxSpeed: CGFloat = 8       // box sizes per second
   var confSmooth: Float = 0.8
   var showFloor: Float = 0.8
+
+  /// Where the vehicle's own body is in the frame: the bottom edge, or the top when the phone is mounted the
+  /// other way up (frames are stored as the sensor delivers them). Set by the caller before `update`.
+  var vehicleAtTop = false
+  /// A box within this fraction of the vehicle's edge and at most `vehicleMaxHeight` tall is the vehicle itself.
+  var vehicleStrip: CGFloat = 0.03
+  var vehicleMaxHeight: CGFloat = 0.16
+  /// Area ratio allowed between the predicted box and a detection when matching by distance (the containment
+  /// rule allows twice this).
+  var maxGrowth: CGFloat = 4
+  /// A coasting box whose vehicle-side edge is past this point (frame fraction) is passing under the vehicle.
+  var leaveAt: CGFloat = 0.95
 
   /// Class id that gets pothole records.
   var potholeClass = 0
@@ -128,11 +157,14 @@ final class LabelStabiliser {
   }
 
   /// One checked frame at time `t` (seconds). Returns the steady boxes to draw now.
-  func update(_ dets: [Detection], time t: Double) -> [Detection] {
+  func update(_ input: [Detection], time t: Double) -> [Detection] {
     for k in tracks where t - k.last > maxGapS { finish(k) }
     tracks.removeAll { t - $0.last > maxGapS }
-    var ids = Array(repeating: 0, count: dets.count)
+    var ids = Array(repeating: 0, count: input.count)
     lastNewBest = []
+    // Ignore the vehicle's own body; `index` maps back to the caller's list for `lastTrackIds`.
+    let index = input.indices.filter { !isVehicle(input[$0].rect) }
+    let dets = index.map { input[$0] }
 
     var pairs: [(score: CGFloat, ti: Int, di: Int)] = []
     for (ti, k) in tracks.enumerated() {
@@ -149,14 +181,15 @@ final class LabelStabiliser {
       usedT.insert(p.ti)
       usedD.insert(p.di)
       match(&tracks[p.ti], dets[p.di], t)
-      ids[p.di] = tracks[p.ti].id
+      ids[index[p.di]] = tracks[p.ti].id
       keepView(&tracks[p.ti], dets[p.di], t)
     }
     for (di, d) in dets.enumerated() where !usedD.contains(di) {
       var k = Track(id: nextId, cx: d.rect.midX, cy: d.rect.midY, w: d.rect.width, h: d.rect.height,
                     last: t, votes: [d.cls: d.conf], conf: d.conf, best: d.conf)
       k.firstT = t
-      ids[di] = nextId
+      k.raw = d.rect
+      ids[index[di]] = nextId
       nextId += 1
       if confirmHits <= 1 {
         k.confirmed = true
@@ -169,15 +202,31 @@ final class LabelStabiliser {
     lastTrackIds = ids
 
     var shown: [Detection] = []
+    var coasting: [Detection] = []
     for k in tracks where k.confirmed {
       if k.last == t {
-        shown.append(Detection(cls: k.label, conf: k.conf, rect: k.rect))
+        shown.append(Detection(cls: k.label, conf: k.conf, rect: k.raw))
       } else if t - k.last <= coastS && k.hits >= coastMinHits {
         let b = k.predicted(t)
-        if inside(b) { shown.append(Detection(cls: k.label, conf: k.conf, rect: b)) }
+        if inside(b) && !leaving(b, vy: k.vy) { coasting.append(Detection(cls: k.label, conf: k.conf, rect: b)) }
       }
     }
+    // A predicted box on top of a box seen now is the same object drawn twice.
+    for c in coasting where !shown.contains(where: { iou($0.rect, c.rect) > 0.2 || $0.rect.contains(CGPoint(x: c.rect.midX, y: c.rect.midY)) }) {
+      shown.append(c)
+    }
     return shown
+  }
+
+  /// A thin box stuck to the vehicle's edge of the frame: the vehicle's own bonnet or fairing.
+  private func isVehicle(_ r: CGRect) -> Bool {
+    let atEdge = vehicleAtTop ? r.minY <= vehicleStrip : r.maxY >= 1 - vehicleStrip
+    return atEdge && r.height <= vehicleMaxHeight
+  }
+
+  /// Moving towards the vehicle's edge and nearly there: it is passing under the vehicle, so stop drawing it.
+  private func leaving(_ b: CGRect, vy: CGFloat) -> Bool {
+    vehicleAtTop ? (vy < 0 && b.minY < 1 - leaveAt) : (vy > 0 && b.maxY > leaveAt)
   }
 
   /// Keeps the closest view of a confirmed pothole: the largest raw box, and a box clear of the frame edge
@@ -207,6 +256,7 @@ final class LabelStabiliser {
     let rx = d.rect.midX - p.midX, ry = d.rect.midY - p.midY
     let rw = d.rect.width - p.width, rh = d.rect.height - p.height
     let a: CGFloat = k.confirmed ? boxAlpha : 0.85
+    k.raw = d.rect
     k.cx = p.midX + a * rx
     k.cy = p.midY + a * ry
     k.w = max(p.width + a * rw, 0.0001)
@@ -238,7 +288,11 @@ final class LabelStabiliser {
     let dist = hypot(p.midX - b.midX, p.midY - b.midY) / size
     let areaP = p.width * p.height, areaB = b.width * b.height
     let ratio = max(areaP, areaB) / max(min(areaP, areaB), 1e-9)
-    if dist <= distGate && ratio <= 4 { return 1 - dist / distGate }
+    if dist <= distGate && ratio <= maxGrowth { return 1 - dist / distGate }
+    // A box that has grown fast around where the object should be (approaching the camera).
+    if ratio <= maxGrowth * 2 && (b.contains(CGPoint(x: p.midX, y: p.midY)) || p.contains(CGPoint(x: b.midX, y: b.midY))) {
+      return 0.05
+    }
     return 0
   }
 

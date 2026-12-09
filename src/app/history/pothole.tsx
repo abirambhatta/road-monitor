@@ -1,0 +1,116 @@
+import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { Image, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { readRide, type RideDetail } from '../../../modules/road-detector';
+import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
+import { formatCoord, googleMapsUrl } from '../../domain/format';
+import { dayLabel, rideDay, rideTime, videoTime } from '../../state/rides';
+import { color, radius, space } from '../../theme';
+
+const GPS_METHOD: Record<string, string> = {
+  interpolated: 'between two fixes',
+  nearest: 'nearest fix',
+  none: 'no fix near this time',
+};
+
+/** One pothole record: its photo, when and where it was seen, and what is not measured yet. */
+export default function PotholeDetail() {
+  const { folder, id } = useLocalSearchParams<{ folder: string; id: string }>();
+  const content = useContentStyle();
+  const [loaded, setLoaded] = useState<{ folder: string; ride: RideDetail | null; error?: string } | null>(null);
+
+  useEffect(() => {
+    if (!folder) return;
+    let live = true;
+    readRide(folder)
+      .then((ride) => live && setLoaded({ folder, ride }))
+      .catch((e: Error) => live && setLoaded({ folder, ride: null, error: e.message }));
+    return () => {
+      live = false;
+    };
+  }, [folder]);
+
+  const ride = loaded?.folder === folder ? loaded.ride : null;
+  const p = ride?.potholes.find((x) => String(x.id) === id);
+
+  if (loaded && !p) {
+    return (
+      <View style={ui.screen}>
+        <Stack.Screen options={{ title: 'Not found' }} />
+        <EmptyState symbol="questionmark.circle" title="This pothole record isn't on the phone">
+          {loaded.error ? <Text style={ui.footnote}>{loaded.error}</Text> : null}
+        </EmptyState>
+      </View>
+    );
+  }
+  if (!p || !ride) return <View style={ui.screen} />;
+
+  const placed = p.lat != null && p.lon != null;
+  const where = placed ? { latitude: p.lat as number, longitude: p.lon as number } : null;
+
+  return (
+    <ScrollView style={ui.screen} contentContainerStyle={content} contentInsetAdjustmentBehavior="automatic">
+      <Stack.Screen options={{ title: `Pothole #${p.id}` }} />
+
+      {p.photoPath ? (
+        <Image source={{ uri: `file://${p.photoPath}` }} style={styles.photo} resizeMode="contain" />
+      ) : (
+        <View style={[styles.photo, styles.noPhoto]}>
+          <Text style={ui.footnote}>No photo saved for this pothole</Text>
+        </View>
+      )}
+
+      <Group title="Found">
+        <Row label="Ride" value={`${dayLabel(rideDay(ride.name), false)}, ${rideTime(ride.name)}`} />
+        <Row label="Time in the video" value={`${videoTime(p.t_first)} – ${videoTime(p.t_last)}`} mono />
+        <Row label="Detector confidence" value={`${Math.round(p.conf_best * 100)}%`} detail="Best frame" />
+        <Row label="Seen in" value={`${p.frames_seen} checked frames`} />
+        {p.view_clear === false ? (
+          <Row label="Photo" detail="The pothole touched the frame edge in every view, so the photo may be cut off." />
+        ) : null}
+      </Group>
+
+      <Group
+        title="Where"
+        footer="The position is where the phone was when it had its closest view, not the pothole itself. The pothole is a few metres ahead; the calibrated offset comes in a later step."
+      >
+        {where ? (
+          <Row
+            label={formatCoord(where)}
+            detail={`GPS ±${p.gps_accuracy_m != null ? Math.round(p.gps_accuracy_m) : '?'} m · ${GPS_METHOD[p.gps_method] ?? p.gps_method}`}
+            onPress={() => Linking.openURL(googleMapsUrl(where))}
+          />
+        ) : (
+          <Row label="No GPS position" detail={GPS_METHOD.none} />
+        )}
+        {p.speed_mps != null ? <Row label="Speed (GPS)" value={`${Math.round(p.speed_mps * 3.6)} km/h`} /> : null}
+        {p.course_deg != null ? <Row label="Riding direction (GPS)" value={`${Math.round(p.course_deg)}°`} /> : null}
+        {where ? (
+          <Row
+            icon="map"
+            iconTint={color.info}
+            label="Show on the ride map"
+            onPress={() =>
+              router.navigate({ pathname: '/map', params: { folder: ride.folder, focus: String(p.id), n: String(Date.now()) } })
+            }
+          />
+        ) : null}
+      </Group>
+
+      <Group
+        title="Not measured yet"
+        footer="Size needs the mount calibrated (Vehicles tab) and the measuring step, which is not built yet. No size or amount is guessed."
+      >
+        <Row label="Length × width" value="—" />
+        <Row label="Depth" value="—" />
+        <Row label="Material required" value="—" detail="Needs size and depth" />
+      </Group>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  photo: { width: '100%', height: 260, borderRadius: radius.lg, backgroundColor: color.surface },
+  noPhoto: { alignItems: 'center', justifyContent: 'center', padding: space.lg },
+});

@@ -6,7 +6,7 @@ import { useFocusEffect } from 'expo-router';
 import { Accelerometer } from 'expo-sensors';
 import { SymbolView } from 'expo-symbols';
 import type { SFSymbol } from 'sf-symbols-typescript';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -20,7 +20,7 @@ import {
 } from '../../modules/road-detector';
 import { Glass, GlassButton, GlassGroup } from '../components/glass';
 import { VEHICLE_SYMBOL } from '../components/ui';
-import { ACTIVE_VEHICLE_ID, findVehicle } from '../data/demo';
+import { activeVehicle, isCalibrated, rideInfo, useSetup } from '../state/setup';
 import { distanceM, formatCoord, formatDuration } from '../domain/format';
 import type { GeoPoint } from '../domain/types';
 import { setRecording } from '../state/recording';
@@ -110,7 +110,9 @@ export default function InspectScreen() {
   const [savedNote, setSavedNote] = useState<string | null>(null);
 
   const side = useLandscapeSide(focused);
-  const vehicle = findVehicle(ACTIVE_VEHICLE_ID);
+  const setup = useSetup();
+  const vehicle = activeVehicle(setup);
+  const vehicleInfo = useMemo(() => rideInfo(vehicle), [vehicle]);
   const showControls = !inspecting || hudVisible;
 
   // Only one camera preview may be active; unmount it when the tab loses focus.
@@ -305,6 +307,7 @@ export default function InspectScreen() {
           focusLocked={focusLocked}
           stabilization={strongSteady ? 'strong' : 'standard'}
           frameRate={frameRate}
+          rideInfo={vehicleInfo}
           upsideDown={side === -90}
           confidence={0.25}
           onStatus={(e) => setStatus(e.nativeEvent)}
@@ -344,7 +347,7 @@ export default function InspectScreen() {
               <Chip symbol="cpu" text={modelChip.text} dot={modelChip.dot} />
               <Chip
                 symbol={vehicle ? VEHICLE_SYMBOL[vehicle.vehicle] : 'questionmark'}
-                text={`${vehicle?.name ?? 'No vehicle'}${vehicle && !vehicle.calibrated ? ' · not calibrated' : ''}`}
+                text={`${vehicle?.name ?? 'No vehicle set'}${vehicle && !isCalibrated(vehicle) ? ' · not calibrated' : ''}`}
               />
             </GlassGroup>
           ) : null}

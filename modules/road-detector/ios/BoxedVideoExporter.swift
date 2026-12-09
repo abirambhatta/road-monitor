@@ -50,8 +50,9 @@ enum BoxedVideoExporter {
 
   /// Same steady boxes and labels as the live view (LabelStabiliser), so the saved video does not flicker.
   /// detections.jsonl itself keeps the raw model output.
-  private static func steady(_ raw: [Frame]) -> [Frame] {
+  private static func steady(_ raw: [Frame], upsideDown: Bool) -> [Frame] {
     let stab = LabelStabiliser()
+    stab.vehicleAtTop = upsideDown
     return raw.map { (f: Frame) -> Frame in
       let dets = f.boxes.map { Detection(cls: $0.cls, conf: Float($0.conf), rect: $0.rect) }
       let shown = stab.update(dets, time: f.t)
@@ -67,7 +68,7 @@ enum BoxedVideoExporter {
     }
     let duration = max(CMTimeGetSeconds(asset.duration), 0.001)
     let size = track.naturalSize
-    let frames = steady(loadLog(log))
+    let frames = steady(loadLog(log), upsideDown: upsideDown)
 
     let reader = try AVAssetReader(asset: asset)
     let readerOut = AVAssetReaderTrackOutput(track: track, outputSettings: [
@@ -103,8 +104,9 @@ enum BoxedVideoExporter {
       let pts = CMTimeSubtract(raw, firstPTS!)
       let t = CMTimeGetSeconds(pts)
       while k + 1 < frames.count && frames[k + 1].t <= t { k += 1 }
-      // Show the boxes from the last checked frame, if it is recent (≤ 0.3 s old).
-      if !frames.isEmpty, frames[k].t <= t, t - frames[k].t <= 0.3 {
+      // Show the boxes from the last checked frame, if it is recent (≤ 0.12 s old; longer leaves boxes
+      // behind on the road after the object has moved on).
+      if !frames.isEmpty, frames[k].t <= t, t - frames[k].t <= 0.12 {
         draw(frames[k].boxes, on: pb, upsideDown: upsideDown)
       }
       while !input.isReadyForMoreMediaData { usleep(2000) }

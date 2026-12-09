@@ -1,244 +1,197 @@
-import { useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import MapView, { Marker, Polyline } from 'react-native-maps';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import {
-  listRides,
-  readRide,
-  type PotholeRecord,
-  type RideDetail,
-  type RideSummary,
-} from '../../../modules/road-detector';
+import type { PotholeRecord } from '../../../modules/road-detector';
+import { DayPicker } from '../../components/DayPicker';
 import { EmptyState, ui } from '../../components/ui';
-import { formatCoord, googleMapsUrl } from '../../domain/format';
-import { color, font, radius, space, type } from '../../theme';
+import { formatDistance, rideDay, rideTime, useRideDays, useRideDetails, videoTime } from '../../state/rides';
+import { color, font, space, type } from '../../theme';
 
-/** "2026-12-09_08-15-30" → "9 Dec, 08:15" */
-function rideLabel(name: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})/.exec(name);
-  if (!m) return name;
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return `${Number(m[3])} ${months[Number(m[2]) - 1]}, ${m[4]}:${m[5]}`;
-}
+type Placed = PotholeRecord & { folder: string; lat: number; lon: number };
 
-function videoTime(t: number): string {
-  const s = Math.max(0, Math.round(t));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
+const basename = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
-/** Ride map: pick a saved ride, see its route and one dot per pothole; tap a dot for its photo. */
+/**
+ * Ride map: pick a day (and optionally one ride of it), see the route and a photo pin per pothole.
+ * Tapping a pin shows a small bubble; tapping the bubble opens the pothole's page in History.
+ * Opened from History with `folder` (and `focus` = pothole id) it jumps to that ride / pothole.
+ */
 export default function MapScreen() {
-  const insets = useSafeAreaInsets();
+  const params = useLocalSearchParams<{ folder?: string; focus?: string; n?: string }>();
   const map = useRef<MapView>(null);
-  const [rides, setRides] = useState<RideSummary[] | null>(null);
-  const [folder, setFolder] = useState<string | null>(null);
-  // Keyed by the folder it was read for, so a stale ride is never shown for a newly picked one.
-  const [loaded, setLoaded] = useState<{ folder: string; ride: RideDetail | null } | null>(null);
-  const [selected, setSelected] = useState<PotholeRecord | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const prefer = params.folder ? rideDay(basename(params.folder)) : null;
+  const { rides, days, day, setDay, dayRides, counts, error } = useRideDays(prefer);
 
-  // Reload the ride list each time the tab is opened (a ride may have just been recorded).
-  useFocusEffect(
-    useCallback(() => {
-      let live = true;
-      listRides()
-        .then((r) => {
-          if (!live) return;
-          setRides(r);
-          setFolder((f) => (f && r.some((x) => x.folder === f) ? f : (r[0]?.folder ?? null)));
-        })
-        .catch((e: Error) => live && setError(e.message));
-      return () => {
-        live = false;
-      };
-    }, []),
+  // Which ride of the day is shown: all, or one folder. A new request from History resets it.
+  const request = `${params.folder ?? ''}|${params.focus ?? ''}|${params.n ?? ''}`;
+  const [only, setOnly] = useState<{ folder: string | null; request: string; day: string | null } | null>(null);
+  const shownFolder =
+    only && only.request === request && only.day === day
+      ? only.folder
+      : params.folder && dayRides.some((r) => r.folder === params.folder)
+        ? params.folder
+        : null;
+  const shown = useMemo(
+    () => (shownFolder ? dayRides.filter((r) => r.folder === shownFolder) : dayRides),
+    [dayRides, shownFolder],
   );
+  const { details } = useRideDetails(shown);
 
-  useEffect(() => {
-    if (!folder) return;
-    let live = true;
-    readRide(folder)
-      .then((r) => live && setLoaded({ folder, ride: r }))
-      .catch((e: Error) => live && setError(e.message));
-    return () => {
-      live = false;
-    };
-  }, [folder]);
-
-  const ride = loaded && loaded.folder === folder ? loaded.ride : null;
-  const placed = useMemo(
-    () => (ride?.potholes ?? []).filter((p) => p.lat != null && p.lon != null),
-    [ride],
+  const placed: Placed[] = useMemo(() => {
+    const out: Placed[] = [];
+    for (const r of shown) {
+      for (const p of details?.[r.folder]?.potholes ?? []) {
+        if (p.lat != null && p.lon != null) out.push({ ...p, folder: r.folder, lat: p.lat, lon: p.lon });
+      }
+    }
+    return out;
+  }, [shown, details]);
+  const routes = useMemo(
+    () =>
+      shown
+        .map((r) => (details?.[r.folder]?.track ?? []).map((g) => ({ latitude: g.lat, longitude: g.lon })))
+        .filter((t) => t.length > 1),
+    [shown, details],
   );
-  const route = useMemo(() => (ride?.track ?? []).map((g) => ({ latitude: g.lat, longitude: g.lon })), [ride]);
+  const total = shown.reduce((n, r) => n + r.potholes, 0);
+  const metres = shown.reduce((n, r) => n + r.distanceM, 0);
+  const focus =
+    params.focus && shownFolder === params.folder
+      ? placed.find((p) => p.folder === params.folder && String(p.id) === params.focus)
+      : undefined;
 
-  // Zoom to the ride once it has loaded.
+  // Frame the shown rides, or zoom to the pothole asked for.
   useEffect(() => {
-    const pts = [...route, ...placed.map((p) => ({ latitude: p.lat as number, longitude: p.lon as number }))];
-    if (pts.length === 0) return;
     const t = setTimeout(() => {
-      map.current?.fitToCoordinates(pts, {
-        edgePadding: { top: 80, right: 40, bottom: 260, left: 40 },
-        animated: true,
-      });
+      if (focus) {
+        map.current?.animateToRegion(
+          { latitude: focus.lat, longitude: focus.lon, latitudeDelta: 0.002, longitudeDelta: 0.002 },
+          400,
+        );
+        return;
+      }
+      const pts = [...routes.flat(), ...placed.map((p) => ({ latitude: p.lat, longitude: p.lon }))];
+      if (pts.length > 0) {
+        map.current?.fitToCoordinates(pts, { edgePadding: { top: 160, right: 40, bottom: 120, left: 40 }, animated: true });
+      }
     }, 300);
     return () => clearTimeout(t);
-  }, [route, placed]);
+  }, [routes, placed, focus]);
 
   if (rides && rides.length === 0) {
     return (
       <ScrollView style={ui.screen} contentContainerStyle={styles.emptyWrap}>
         <EmptyState symbol="map" title="No rides yet">
           <Text style={[ui.body, styles.center]}>
-            Record a ride on the Inspect tab. Each pothole found on the ride appears here as a dot with its photo.
+            Record a ride on the Inspect tab. Its route and a photo pin for each pothole appear here.
           </Text>
         </EmptyState>
       </ScrollView>
     );
   }
 
-  const summary = rides?.find((r) => r.folder === folder);
-  const unplaced = (ride?.potholes.length ?? 0) - placed.length;
+  const noGps = shown.length > 0 && shown.every((r) => r.gpsFixes === 0);
 
   return (
     <View style={ui.screen}>
-      <MapView
-        ref={map}
-        style={StyleSheet.absoluteFill}
-        showsUserLocation
-        userInterfaceStyle="dark"
-        onPress={() => setSelected(null)}
-      >
-        {route.length > 1 ? <Polyline coordinates={route} strokeColor={color.accent} strokeWidth={3} /> : null}
+      <MapView ref={map} style={StyleSheet.absoluteFill} showsUserLocation userInterfaceStyle="dark">
+        {routes.map((r, i) => (
+          <Polyline key={i} coordinates={r} strokeColor={color.accent} strokeWidth={3} />
+        ))}
         {placed.map((p) => (
           <Marker
-            key={p.id}
-            coordinate={{ latitude: p.lat as number, longitude: p.lon as number }}
-            pinColor={selected?.id === p.id ? color.accent : color.danger}
-            onPress={(e) => {
-              e.stopPropagation();
-              setSelected(p);
-            }}
-          />
+            key={`${p.folder}#${p.id}`}
+            coordinate={{ latitude: p.lat, longitude: p.lon }}
+            title={`Pothole #${p.id} · ${Math.round(p.conf_best * 100)}%`}
+            description={`${rideTime(basename(p.folder))} ride, ${videoTime(p.t_best)} in video · GPS ±${p.gps_accuracy_m != null ? Math.round(p.gps_accuracy_m) : '?'} m · tap for details`}
+            onCalloutPress={() =>
+              router.push({ pathname: '/history/pothole', params: { folder: p.folder, id: String(p.id) } })
+            }
+          >
+            <View style={[styles.pin, focus === p && styles.pinFocus]}>
+              {p.photoPath ? (
+                <Image source={{ uri: `file://${p.photoPath}` }} style={styles.pinImg} />
+              ) : (
+                <View style={[styles.pinImg, styles.pinDot]} />
+              )}
+            </View>
+          </Marker>
         ))}
       </MapView>
 
-      {/* Ride picker */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.picker}
-        contentContainerStyle={styles.pickerContent}
-      >
-        {(rides ?? []).map((r) => (
-          <Pressable
-            key={r.folder}
-            onPress={() => {
-              setSelected(null);
-              setFolder(r.folder);
-            }}
-            style={[styles.chip, r.folder === folder && styles.chipActive]}
-          >
-            <Text style={[styles.chipText, r.folder === folder && styles.chipTextActive]}>{rideLabel(r.name)}</Text>
-            <Text style={styles.chipCount}>{r.hasPotholeRecords ? `${r.potholes} ●` : 'old'}</Text>
-          </Pressable>
-        ))}
-      </ScrollView>
-
-      {/* What the user is looking at, or the selected pothole */}
-      <View style={[styles.card, { bottom: insets.bottom + 90 }]}>
-        {error ? (
-          <Text style={styles.cardText}>Could not read the ride: {error}</Text>
-        ) : selected ? (
-          <View style={styles.selected}>
-            {selected.photoPath ? (
-              <Image source={{ uri: `file://${selected.photoPath}` }} style={styles.photo} resizeMode="cover" />
-            ) : (
-              <View style={[styles.photo, styles.noPhoto]}>
-                <Text style={styles.cardSmall}>No photo</Text>
-              </View>
-            )}
-            <View style={styles.selectedText}>
-              <Text style={styles.cardTitle}>
-                Pothole #{selected.id} · {Math.round(selected.conf_best * 100)}%
-              </Text>
-              <Text style={styles.cardSmall}>
-                At {videoTime(selected.t_best)} in the video · seen in {selected.frames_seen} frames
-                {selected.view_clear === false ? ' · cut off at the frame edge' : ''}
-              </Text>
-              <Text style={styles.cardSmall}>
-                GPS {selected.gps_accuracy_m != null ? `±${Math.round(selected.gps_accuracy_m)} m` : '?'} (
-                {selected.gps_method}) · phone position
-              </Text>
-              {selected.lat != null && selected.lon != null ? (
-                <Pressable
-                  onPress={() =>
-                    Linking.openURL(googleMapsUrl({ latitude: selected.lat as number, longitude: selected.lon as number }))
-                  }
-                >
-                  <Text style={[styles.cardSmall, styles.link]}>
-                    {formatCoord({ latitude: selected.lat, longitude: selected.lon })} · open in Maps
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          </View>
-        ) : summary ? (
-          <View>
-            <Text style={styles.cardTitle}>
-              {rideLabel(summary.name)} · {ride ? ride.potholes.length : summary.potholes} pothole
-              {(ride ? ride.potholes.length : summary.potholes) === 1 ? '' : 's'}
-            </Text>
-            <Text style={styles.cardSmall}>
-              {!summary.hasPotholeRecords
-                ? 'Recorded before pothole records were added, so only the route is shown.'
-                : route.length === 0
-                  ? 'No GPS was recorded on this ride.'
-                  : `Tap a red dot to see the pothole's photo.${unplaced > 0 ? ` ${unplaced} had no GPS fix.` : ''} Dots are where the phone was, a few metres behind the pothole.`}
-            </Text>
-          </View>
-        ) : (
-          <Text style={styles.cardText}>Loading rides…</Text>
-        )}
+      {/* Top: date, the rides of that day, and what is shown */}
+      <View style={styles.top} pointerEvents="box-none">
+        <DayPicker days={days} day={day} onChange={setDay} counts={counts} style={styles.picker} />
+        {dayRides.length > 1 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+            <Chip label="All rides" active={shownFolder == null} onPress={() => setOnly({ folder: null, request, day })} />
+            {dayRides.map((r) => (
+              <Chip
+                key={r.folder}
+                label={`${rideTime(r.name)} · ${r.potholes}●`}
+                active={shownFolder === r.folder}
+                onPress={() => setOnly({ folder: r.folder, request, day })}
+              />
+            ))}
+          </ScrollView>
+        ) : null}
+        <View style={styles.infoPill}>
+          <Text style={styles.infoText}>
+            {error
+              ? `Could not read rides: ${error}`
+              : noGps
+                ? 'No GPS was recorded on this ride'
+                : `${total} pothole${total === 1 ? '' : 's'} · ${formatDistance(metres)}${placed.length < total ? ` · ${total - placed.length} without GPS` : ''}`}
+          </Text>
+        </View>
       </View>
     </View>
+  );
+}
+
+function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} style={[styles.chip, active && styles.chipActive]}>
+      <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   emptyWrap: { padding: space.lg, paddingTop: space.xxl * 2 },
   center: { textAlign: 'center' },
-  picker: { position: 'absolute', top: space.sm, left: 0, right: 0, maxHeight: 52 },
-  pickerContent: { paddingHorizontal: space.lg, gap: space.sm },
+  top: { position: 'absolute', top: space.sm, left: 0, right: 0, gap: space.sm, alignItems: 'center' },
+  picker: { alignSelf: 'stretch', marginHorizontal: space.lg, backgroundColor: 'rgba(24,27,30,0.94)' },
+  chips: { paddingHorizontal: space.lg, gap: space.sm },
   chip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.sm,
+    height: 32,
     paddingHorizontal: space.md,
-    height: 36,
-    borderRadius: 18,
+    borderRadius: 16,
+    justifyContent: 'center',
     backgroundColor: 'rgba(24,27,30,0.92)',
   },
-  chipActive: { backgroundColor: 'rgba(242,182,50,0.92)' },
-  chipText: { ...type.footnote, color: color.text, fontWeight: '600' },
+  chipActive: { backgroundColor: 'rgba(242,182,50,0.95)' },
+  chipText: { ...type.footnote, color: color.text, fontWeight: '600', fontFamily: font.mono },
   chipTextActive: { color: color.accentInk },
-  chipCount: { ...type.caption, color: color.textMuted, fontFamily: font.mono },
-  card: {
-    position: 'absolute',
-    left: space.lg,
-    right: space.lg,
-    padding: space.md,
-    borderRadius: radius.lg,
-    backgroundColor: 'rgba(24,27,30,0.95)',
+  infoPill: {
+    paddingHorizontal: space.md,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: 'rgba(24,27,30,0.85)',
   },
-  cardTitle: { ...type.headline, color: color.text },
-  cardText: { ...type.footnote, color: color.text },
-  cardSmall: { ...type.footnote, color: color.textMuted, marginTop: 2 },
-  link: { color: color.info },
-  selected: { flexDirection: 'row', gap: space.md },
-  selectedText: { flex: 1 },
-  photo: { width: 120, height: 120, borderRadius: radius.md, backgroundColor: color.surfaceRaised },
-  noPhoto: { alignItems: 'center', justifyContent: 'center' },
+  infoText: { ...type.caption, color: color.textMuted },
+  pin: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 2.5,
+    borderColor: color.danger,
+    backgroundColor: color.surface,
+    overflow: 'hidden',
+  },
+  pinFocus: { borderColor: color.accent, width: 52, height: 52, borderRadius: 26 },
+  pinImg: { width: '100%', height: '100%' },
+  pinDot: { backgroundColor: color.danger },
 });

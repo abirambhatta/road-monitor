@@ -14,17 +14,21 @@ enum RideStore {
       let dir = root.appendingPathComponent(name)
       var isDir: ObjCBool = false
       guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+      let fixes = lines(dir.appendingPathComponent("gps.jsonl"))
       var info: [String: Any] = [
         "name": name,
         "folder": dir.path,
         "potholes": lineCount(dir.appendingPathComponent("potholes.jsonl")),
-        "gpsFixes": lineCount(dir.appendingPathComponent("gps.jsonl")),
+        "gpsFixes": fixes.count,
+        "distanceM": (distance(fixes) * 10).rounded() / 10,
         // Rides recorded before 9 Dec 2026 have no potholes.jsonl.
         "hasPotholeRecords": fm.fileExists(atPath: dir.appendingPathComponent("potholes.jsonl").path),
       ]
       if let meta = object(dir.appendingPathComponent("ride.json")) {
         if let v = meta["started"] { info["started"] = v }
         if let v = meta["frame_rate"] { info["frameRate"] = v }
+        if let v = meta["duration_s"] { info["durationS"] = v }
+        if let setup = meta["setup"] as? [String: Any], let v = setup["vehicleName"] { info["vehicleName"] = v }
       }
       return info
     }
@@ -32,10 +36,7 @@ enum RideStore {
 
   /// One ride: its pothole records (with the full path of each photo) and its GPS track.
   static func read(_ folder: String) throws -> [String: Any] {
-    let dir = URL(fileURLWithPath: folder).standardizedFileURL
-    guard dir.path.hasPrefix(root.standardizedFileURL.path + "/") else {
-      throw NSError(domain: "RoadDetector", code: 10, userInfo: [NSLocalizedDescriptionKey: "Not a ride folder"])
-    }
+    let dir = try checked(folder)
     let fm = FileManager.default
     let potholes: [[String: Any]] = lines(dir.appendingPathComponent("potholes.jsonl")).map { p in
       var p = p
@@ -55,6 +56,52 @@ enum RideStore {
     var out: [String: Any] = ["name": dir.lastPathComponent, "folder": dir.path, "potholes": potholes, "track": track]
     if let meta = object(dir.appendingPathComponent("ride.json")) { out["meta"] = meta }
     return out
+  }
+
+  static func delete(_ folder: String) throws {
+    let dir = try checked(folder)
+    try FileManager.default.removeItem(at: dir)
+  }
+
+  private static var settingsURL: URL {
+    FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("settings.json")
+  }
+
+  static func loadSettings() -> String? {
+    try? String(contentsOf: settingsURL, encoding: .utf8)
+  }
+
+  static func saveSettings(_ json: String) throws {
+    try json.write(to: settingsURL, atomically: true, encoding: .utf8)
+  }
+
+  /// Metres along the GPS track, using only fixes with a reported accuracy of 20 m or better.
+  private static func distance(_ fixes: [[String: Any]]) -> Double {
+    var total = 0.0
+    var last: (Double, Double)?
+    for f in fixes {
+      guard let lat = f["lat"] as? Double, let lon = f["lon"] as? Double,
+            let acc = f["accuracy_m"] as? Double, acc <= 20 else { continue }
+      if let prev = last {
+        let (la, lo) = prev
+        // Haversine, Earth radius 6,371 km.
+        let p1 = la * .pi / 180, p2 = lat * .pi / 180
+        let dp = p2 - p1, dl = (lon - lo) * .pi / 180
+        let a = sin(dp / 2) * sin(dp / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2)
+        total += 2 * 6_371_000 * asin(min(1, a.squareRoot()))
+      }
+      last = (lat, lon)
+    }
+    return total
+  }
+
+  /// A path inside Documents/Rides (and not Rides itself), or an error.
+  private static func checked(_ folder: String) throws -> URL {
+    let dir = URL(fileURLWithPath: folder).standardizedFileURL
+    guard dir.path.hasPrefix(root.standardizedFileURL.path + "/") else {
+      throw NSError(domain: "RoadDetector", code: 10, userInfo: [NSLocalizedDescriptionKey: "Not a ride folder"])
+    }
+    return dir
   }
 
   private static func object(_ url: URL) -> [String: Any]? {

@@ -51,6 +51,8 @@ export type RoadDetectorViewProps = ViewProps & {
   showBoxes?: boolean;
   /** Camera frames per second: 30 (default) or 60. Change only while not recording. */
   frameRate?: 30 | 60;
+  /** Vehicle and calibration in use (JSON text); saved into ride.json as "setup" when a ride starts. */
+  rideInfo?: string;
   onStatus?: (event: NativeSyntheticEvent<DetectorStatus>) => void;
   onExportProgress?: (event: NativeSyntheticEvent<{ progress: number }>) => void;
   onRecordingFinished?: (event: NativeSyntheticEvent<RecordingFinished>) => void;
@@ -72,6 +74,10 @@ export type RideSummary = {
   frameRate?: number;
   potholes: number;
   gpsFixes: number;
+  /** Metres along the GPS track (fixes with accuracy <= 20 m only). */
+  distanceM: number;
+  durationS?: number;
+  vehicleName?: string;
   /** False for rides recorded before pothole records existed (9 Dec 2026). */
   hasPotholeRecords: boolean;
 };
@@ -111,7 +117,16 @@ type NativeModuleShape = {
   modelInfo(): { loaded: boolean; name: string; classes: string[]; error?: string };
   listRides(): Promise<RideSummary[]>;
   readRide(folder: string): Promise<RideDetail>;
+  deleteRide(folder: string): Promise<void>;
+  loadSettings(): Promise<string | null>;
+  saveSettings(json: string): Promise<void>;
+  readTilt(seconds: number): Promise<TiltReading>;
 };
+
+/** Camera tilt from the motion sensors, averaged while the phone sits still in its mount. */
+export type TiltReading =
+  | { ok: true; tiltDownDeg: number; leanDeg: number; holding: string; samples: number; spreadDeg: number }
+  | { ok: false; error: string };
 
 const nativeModule = requireOptionalNativeModule<NativeModuleShape>('RoadDetector');
 
@@ -144,4 +159,21 @@ export async function listRides(): Promise<RideSummary[]> {
 
 export async function readRide(folder: string): Promise<RideDetail | null> {
   return nativeModule ? nativeModule.readRide(folder) : null;
+}
+
+export async function deleteRide(folder: string): Promise<void> {
+  if (nativeModule) await nativeModule.deleteRide(folder);
+}
+
+export async function loadSettings(): Promise<string | null> {
+  return nativeModule ? nativeModule.loadSettings() : null;
+}
+
+export async function saveSettings(json: string): Promise<void> {
+  if (nativeModule) await nativeModule.saveSettings(json);
+}
+
+/** Null in builds without the native module. */
+export async function readTilt(seconds: number): Promise<TiltReading | null> {
+  return nativeModule ? nativeModule.readTilt(seconds) : null;
 }

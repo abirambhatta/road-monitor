@@ -25,6 +25,25 @@ public final class RoadDetectorModule: Module {
       RideStore.list()
     }
 
+    /// Deletes a saved ride folder (video, logs, photos).
+    AsyncFunction("deleteRide") { (folder: String) in
+      try RideStore.delete(folder)
+    }
+
+    /// The app's saved settings (vehicles and calibration) as JSON text, or nil before the first save.
+    AsyncFunction("loadSettings") { () -> String? in
+      RideStore.loadSettings()
+    }
+
+    AsyncFunction("saveSettings") { (json: String) in
+      try RideStore.saveSettings(json)
+    }
+
+    /// Averages the motion sensors for `seconds` (phone in its mount, vehicle still): camera tilt down and lean.
+    AsyncFunction("readTilt") { (seconds: Double, promise: Promise) in
+      RideMotion.readTilt(seconds: max(0.5, min(seconds, 10))) { promise.resolve($0) }
+    }
+
     /// One saved ride: pothole records (with photo paths) and the GPS track.
     AsyncFunction("readRide") { (folder: String) -> [String: Any] in
       try RideStore.read(folder)
@@ -56,6 +75,10 @@ public final class RoadDetectorModule: Module {
       }
       Prop("frameRate") { (view: RoadDetectorView, value: Int?) in
         view.setFrameRate(value)
+      }
+
+      Prop("rideInfo") { (view: RoadDetectorView, value: String?) in
+        view.setRideInfo(value)
       }
 
       AsyncFunction("startRecording") { (view: RoadDetectorView) -> String in

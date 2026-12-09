@@ -33,6 +33,9 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private static let photoContext = CIContext(options: [.cacheIntermediates: false])
   /// GPS for the ride being recorded. Main thread.
   private var location: RideLocation?
+  private var motion: RideMotion?
+  /// Vehicle and calibration in use, as JSON from the app; saved in ride.json as "setup". Main thread.
+  private var rideInfoJSON: String?
 
   // Shared between threads, guarded by `lock`.
   private let lock = NSLock()
@@ -131,6 +134,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       lock.lock(); let rec = recorder; recorder = nil; lock.unlock()
       location?.stop()
       location = nil
+      motion?.stop()
+      motion = nil
       if let rec {
         flushPotholes(into: rec)
         rec.finish { _ in }
@@ -159,6 +164,10 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     guard t != lensType || !configured else { return }
     lensType = t
     if configured { sessionQueue.async { self.switchInput() } }
+  }
+
+  func setRideInfo(_ json: String?) {
+    rideInfoJSON = json
   }
 
   /// 30 (default) or 60 frames per second. A change during a recording waits until Stop.
@@ -403,6 +412,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       let t0 = CACurrentMediaTime()
       let dets = model.detect(pb, upsideDown: flip, minConfidence: conf)
       let ms = (CACurrentMediaTime() - t0) * 1000
+      self.stabiliser.vehicleAtTop = flip
       let steady = self.stabiliser.update(dets, time: CMTimeGetSeconds(pts))
       rec?.logDetections(dets, tracks: self.stabiliser.lastTrackIds, at: pts)
       if let rec {
@@ -553,14 +563,15 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     lock.unlock()
     let size = frameSize
     // The real camera rate right now (the async status copy can lag just after the 30/60 switch).
-    let fps: Double = sessionQueue.sync {
-      guard let dev = videoInput?.device else { return 0 }
+    let (fps, fov): (Double, Double) = sessionQueue.sync {
+      guard let dev = videoInput?.device else { return (0, 0) }
       let s = CMTimeGetSeconds(dev.activeVideoMinFrameDuration)
-      return s > 0 ? (1 / s).rounded() : 0
+      return (s > 0 ? (1 / s).rounded() : 0, Double(dev.activeFormat.videoFieldOfView))
     }
-    let rec = try RideRecorder(width: Int(size.width), height: Int(size.height), upsideDown: flip,
-                               bitRate: fps >= 50 ? 20_000_000 : 12_000_000, meta: [
+    var meta: [String: Any] = [
       "frame_rate": fps,
+      // Horizontal field of view of the format in use, as iOS reports it (degrees, before any stabilisation crop).
+      "field_of_view_deg": (fov * 100).rounded() / 100,
       "lens": lensType,
       "model": RoadDetectorView.peekDetector()?.modelName ?? "loading",
       "confidence": Double(confidence),
@@ -568,7 +579,13 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "focus_locked": focusLocked,
       "stabilization": stabilizationName,
       "app": "Road Monitor",
-    ])
+    ]
+    if let json = rideInfoJSON, let data = json.data(using: .utf8),
+       let setup = try? JSONSerialization.jsonObject(with: data) {
+      meta["setup"] = setup
+    }
+    let rec = try RideRecorder(width: Int(size.width), height: Int(size.height), upsideDown: flip,
+                               bitRate: fps >= 50 ? 20_000_000 : 12_000_000, meta: meta)
     inferenceQueue.sync { stabiliser.reset(); potholePhotos.removeAll() }
     potholeCount = 0
     lock.lock()
@@ -580,6 +597,11 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     let loc = RideLocation(upsideDown: flip) { [weak rec] fix in rec?.logLocation(fix) }
     loc.start()
     location = loc
+    // Tilt, lean and bumps for this ride (motion.jsonl).
+    motion?.stop()
+    let mot = RideMotion()
+    mot.start { [weak rec] sample in rec?.logMotion(sample) }
+    motion = mot
     emitStatus(force: true)
     return rec.folder.path
   }
@@ -593,6 +615,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     lock.unlock()
     location?.stop()
     location = nil
+    motion?.stop()
+    motion = nil
     applyFrameRateProp()   // a 30/60 change asked for during the ride
     guard let rec else {
       promise.resolve(["stopped": false])

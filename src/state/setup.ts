@@ -1,0 +1,110 @@
+import { useSyncExternalStore } from 'react';
+
+import { loadSettings, saveSettings } from '../../modules/road-detector';
+import type { MountPosition } from '../domain/types';
+
+/** One vehicle and how the phone is mounted on it. Calibration values are measured, never guessed. */
+export type Vehicle = {
+  id: string;
+  name: string;
+  vehicle: 'car' | 'motorbike' | 'bus' | 'truck';
+  mount: MountPosition;
+  /** Tape-measured height of the camera lens above the road, in cm. */
+  heightCm: number | null;
+  /** Camera tilt below the horizon, from the motion sensors (degrees). */
+  tiltDownDeg: number | null;
+  /** Sideways lean of the picture, from the motion sensors (degrees, 0 = level). */
+  leanDeg: number | null;
+  /** ISO time of the last tilt reading. */
+  tiltReadAt: string | null;
+};
+
+export type Setup = { vehicles: Vehicle[]; activeId: string | null };
+
+const EMPTY: Setup = { vehicles: [], activeId: null };
+
+let state: Setup = EMPTY;
+let loaded = false;
+const listeners = new Set<() => void>();
+
+function emit() {
+  listeners.forEach((l) => l());
+}
+
+async function load() {
+  if (loaded) return;
+  loaded = true;
+  try {
+    const text = await loadSettings();
+    if (text) {
+      const parsed = JSON.parse(text) as Partial<Setup>;
+      state = { vehicles: parsed.vehicles ?? [], activeId: parsed.activeId ?? null };
+      emit();
+    }
+  } catch {
+    // A broken settings file starts empty rather than crashing the app.
+  }
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  void load();
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useSetup(): Setup {
+  return useSyncExternalStore(subscribe, () => state);
+}
+
+export function activeVehicle(s: Setup): Vehicle | undefined {
+  return s.vehicles.find((v) => v.id === s.activeId) ?? s.vehicles[0];
+}
+
+/** Calibrated = both the height and the tilt are set. */
+export function isCalibrated(v: Vehicle | undefined): boolean {
+  return v != null && v.heightCm != null && v.tiltDownDeg != null;
+}
+
+export function updateSetup(change: (s: Setup) => Setup) {
+  state = change(state);
+  emit();
+  saveSettings(JSON.stringify(state)).catch(() => {});
+}
+
+export function updateVehicle(id: string, change: Partial<Vehicle>) {
+  updateSetup((s) => ({ ...s, vehicles: s.vehicles.map((v) => (v.id === id ? { ...v, ...change } : v)) }));
+}
+
+export function addVehicle(v: Omit<Vehicle, 'id' | 'heightCm' | 'tiltDownDeg' | 'leanDeg' | 'tiltReadAt'>) {
+  const id = `veh-${Date.now().toString(36)}`;
+  updateSetup((s) => ({
+    vehicles: [...s.vehicles, { ...v, id, heightCm: null, tiltDownDeg: null, leanDeg: null, tiltReadAt: null }],
+    activeId: id,
+  }));
+}
+
+export function removeVehicle(id: string) {
+  updateSetup((s) => {
+    const vehicles = s.vehicles.filter((v) => v.id !== id);
+    return { vehicles, activeId: s.activeId === id ? (vehicles[0]?.id ?? null) : s.activeId };
+  });
+}
+
+/** What goes into ride.json as "setup" when a ride starts. */
+export function rideInfo(v: Vehicle | undefined): string {
+  return JSON.stringify(
+    v
+      ? {
+          vehicleName: v.name,
+          vehicle: v.vehicle,
+          mount: v.mount,
+          cameraHeightCm: v.heightCm,
+          tiltDownDeg: v.tiltDownDeg,
+          leanDeg: v.leanDeg,
+          tiltReadAt: v.tiltReadAt,
+        }
+      : { vehicleName: null },
+  );
+}

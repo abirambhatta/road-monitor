@@ -23,9 +23,9 @@ export default function RootLayout() {
           <NativeTabs.Trigger.Icon sf={{ default: 'list.bullet.rectangle', selected: 'list.bullet.rectangle.fill' }} />
           <NativeTabs.Trigger.Label>History</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
-        <NativeTabs.Trigger name="prices">
-          <NativeTabs.Trigger.Icon sf={{ default: 'banknote', selected: 'banknote.fill' }} />
-          <NativeTabs.Trigger.Label>Prices</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger name="materials">
+          <NativeTabs.Trigger.Icon sf={{ default: 'shippingbox', selected: 'shippingbox.fill' }} />
+          <NativeTabs.Trigger.Label>Materials</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
         <NativeTabs.Trigger name="vehicles">
           <NativeTabs.Trigger.Icon sf={{ default: 'car', selected: 'car.fill' }} />

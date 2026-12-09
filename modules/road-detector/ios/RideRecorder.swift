@@ -5,6 +5,8 @@ import UIKit
 /// Records one ride into its own folder:
 ///   clean.mov         the camera video as it came in (no boxes), for training later
 ///   detections.jsonl  one line per checked frame: time (s from start) + the model's boxes
+///   motion.jsonl      30 lines per second: t, gravity (gx gy gz, in g), camera tilt down and lean (degrees),
+///                     user acceleration (ax ay az, in g, gravity removed; bumps show here)
 ///   gps.jsonl         one line per GPS fix: unix time, t (s from start), lat, lon, accuracy, speed, course
 ///                     (direction of travel) and compass heading (true and magnetic), each with its accuracy
 ///   potholes.jsonl    one line per pothole: its tracked id, times, best box, GPS at that moment, photo name
@@ -18,6 +20,7 @@ final class RideRecorder {
   let logURL: URL
   let gpsURL: URL
   let potholesURL: URL
+  let motionURL: URL
   let photosFolder: URL
   private let metaURL: URL
   private var meta: [String: Any] = [:]
@@ -30,6 +33,7 @@ final class RideRecorder {
   private var log: FileHandle?
   private var gps: FileHandle?
   private var potholeLog: FileHandle?
+  private var motionLog: FileHandle?
   /// GPS fixes so far (guarded by `lock`), used to place each pothole at the time it was seen.
   private var fixes: [RideLocation.Fix] = []
   /// Wall-clock time (s since 1970) of the first recorded frame: links GPS fixes to video time.
@@ -49,6 +53,7 @@ final class RideRecorder {
     logURL = folder.appendingPathComponent("detections.jsonl")
     gpsURL = folder.appendingPathComponent("gps.jsonl")
     potholesURL = folder.appendingPathComponent("potholes.jsonl")
+    motionURL = folder.appendingPathComponent("motion.jsonl")
     photosFolder = folder.appendingPathComponent("potholes")
     try FileManager.default.createDirectory(at: photosFolder, withIntermediateDirectories: true)
     metaURL = folder.appendingPathComponent("ride.json")
@@ -79,6 +84,8 @@ final class RideRecorder {
     gps = try FileHandle(forWritingTo: gpsURL)
     FileManager.default.createFile(atPath: potholesURL.path, contents: nil)
     potholeLog = try FileHandle(forWritingTo: potholesURL)
+    FileManager.default.createFile(atPath: motionURL.path, contents: nil)
+    motionLog = try FileHandle(forWritingTo: motionURL)
 
     var info = meta
     info["started"] = ISO8601DateFormatter().string(from: Date())
@@ -246,6 +253,29 @@ final class RideRecorder {
     }
   }
 
+  /// One motion sample (any queue). Written only once the video has started, with t on the video's clock.
+  func logMotion(_ m: RideMotion.Sample) {
+    lock.lock()
+    let start = startPTS
+    lock.unlock()
+    guard start.isValid else { return }
+    let t = m.time - CMTimeGetSeconds(start)
+    guard t >= 0 else { return }
+    let a = RideMotion.angles(gx: m.gx, gy: m.gy, gz: m.gz)
+    func r(_ v: Double, _ k: Double = 10000) -> Double { (v * k).rounded() / k }
+    let line: [String: Any] = [
+      "t": r(t, 1000),
+      "gx": r(m.gx), "gy": r(m.gy), "gz": r(m.gz),
+      "tilt_down_deg": r(a.tiltDown, 100), "lean_deg": r(a.lean, 100),
+      "ax": r(m.ax), "ay": r(m.ay), "az": r(m.az),
+    ]
+    logQueue.async { [weak self] in
+      guard let handle = self?.motionLog, var data = try? JSONSerialization.data(withJSONObject: line) else { return }
+      data.append(0x0A)
+      handle.write(data)
+    }
+  }
+
   func finish(_ done: @escaping (Error?) -> Void) {
     lock.lock()
     finishing = true
@@ -259,10 +289,14 @@ final class RideRecorder {
       gps = nil
       try? potholeLog?.close()
       potholeLog = nil
+      try? motionLog?.close()
+      motionLog = nil
+      meta["stopped"] = ISO8601DateFormatter().string(from: Date())
       if let first {
         meta["first_frame_unix"] = first
-        try? writeMeta()
+        meta["duration_s"] = (max(0, Date().timeIntervalSince1970 - first) * 10).rounded() / 10
       }
+      try? writeMeta()
     }
     guard status == .writing else {
       done(writer.error ?? NSError(domain: "RoadDetector", code: 2, userInfo: [NSLocalizedDescriptionKey: "No video frames were recorded"]))
