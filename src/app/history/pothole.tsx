@@ -5,6 +5,7 @@ import { Image, Linking, ScrollView, StyleSheet, Text, View } from 'react-native
 import { readRide, type RideDetail } from '../../../modules/road-detector';
 import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { formatCoord, googleMapsUrl } from '../../domain/format';
+import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, roadAt } from '../../domain/roads';
 import { dayLabel, rideDay, rideTime, videoTime } from '../../state/rides';
 import { color, radius, space } from '../../theme';
 
@@ -48,6 +49,7 @@ export default function PotholeDetail() {
 
   const placed = p.lat != null && p.lon != null;
   const where = placed ? { latitude: p.lat as number, longitude: p.lon as number } : null;
+  const road = where ? roadAt(where.latitude, where.longitude, p.course_deg) : null;
 
   return (
     <ScrollView style={ui.screen} contentContainerStyle={content} contentInsetAdjustmentBehavior="automatic">
@@ -66,6 +68,13 @@ export default function PotholeDetail() {
         <Row label="Time in the video" value={`${videoTime(p.t_first)} – ${videoTime(p.t_last)}`} mono />
         <Row label="Detector confidence" value={`${Math.round(p.conf_best * 100)}%`} detail="Best frame" />
         <Row label="Seen in" value={`${p.frames_seen} checked frames`} />
+        {p.bump_g != null ? (
+          <Row
+            label="Bump just after"
+            value={`${p.bump_g.toFixed(2)} g`}
+            detail="Largest up-down jolt in the 1.5 s after it left the picture. Not checked: you may have gone round it."
+          />
+        ) : null}
         {p.view_clear === false ? (
           <Row label="Photo" detail="The pothole touched the frame edge in every view, so the photo may be cut off." />
         ) : null}
@@ -73,8 +82,15 @@ export default function PotholeDetail() {
 
       <Group
         title="Where"
-        footer="The position is where the phone was when it had its closest view, not the pothole itself. The pothole is a few metres ahead; the calibrated offset comes in a later step."
+        footer={`The position is where the phone was when it had its closest view, not the pothole itself. The pothole is a few metres ahead; the calibrated offset comes in a later step. ${ROADS_CREDIT}.`}
       >
+        {road ? (
+          <Row
+            label={road.name ?? ROAD_LABEL[road.cls]}
+            detail={road.cls === 'unknown' ? 'No mapped road within 30 m' : `${ROAD_LABEL[road.cls]} · ${road.distanceM} m from the GPS point`}
+            accessory={<View style={[styles.roadDot, { backgroundColor: ROAD_COLOR[road.cls] }]} />}
+          />
+        ) : null}
         {where ? (
           <Row
             label={formatCoord(where)}
@@ -113,4 +129,5 @@ export default function PotholeDetail() {
 const styles = StyleSheet.create({
   photo: { width: '100%', height: 260, borderRadius: radius.lg, backgroundColor: color.surface },
   noPhoto: { alignItems: 'center', justifyContent: 'center', padding: space.lg },
+  roadDot: { width: 12, height: 12, borderRadius: 6 },
 });

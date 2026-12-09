@@ -17,6 +17,8 @@ export type DetectorStatus = {
   potholes: number;
   /** Camera frame rate really in use (30 or 60). */
   cameraFps?: number;
+  /** "checked-frames": the screen shows the frames the model checked, with their boxes; "live-preview": fallback. */
+  display?: string;
   recording: boolean;
   /** Video stabilisation really in use: off, standard, cinematic, cinematicExtended, cinematicExtendedEnhanced. */
   stabilization?: string;
@@ -99,6 +101,8 @@ export type PotholeRecord = {
   gps_accuracy_m?: number;
   course_deg?: number;
   speed_mps?: number;
+  /** Largest up-down jolt (g) just after the pothole left the picture; only rides from v0.10 on. Not validated. */
+  bump_g?: number;
   photo?: string;
   /** Full path of the photo on this phone, if the file exists. */
   photoPath?: string;

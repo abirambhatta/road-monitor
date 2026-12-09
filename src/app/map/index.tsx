@@ -6,10 +6,11 @@ import MapView, { Marker, Polyline } from 'react-native-maps';
 import type { PotholeRecord } from '../../../modules/road-detector';
 import { DayPicker } from '../../components/DayPicker';
 import { EmptyState, ui } from '../../components/ui';
+import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, roadAt, type RoadMatch } from '../../domain/roads';
 import { formatDistance, rideDay, rideTime, useRideDays, useRideDetails, videoTime } from '../../state/rides';
 import { color, font, space, type } from '../../theme';
 
-type Placed = PotholeRecord & { folder: string; lat: number; lon: number };
+type Placed = PotholeRecord & { folder: string; lat: number; lon: number; road: RoadMatch };
 
 const basename = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
@@ -43,7 +44,9 @@ export default function MapScreen() {
     const out: Placed[] = [];
     for (const r of shown) {
       for (const p of details?.[r.folder]?.potholes ?? []) {
-        if (p.lat != null && p.lon != null) out.push({ ...p, folder: r.folder, lat: p.lat, lon: p.lon });
+        if (p.lat != null && p.lon != null) {
+          out.push({ ...p, folder: r.folder, lat: p.lat, lon: p.lon, road: roadAt(p.lat, p.lon, p.course_deg) });
+        }
       }
     }
     return out;
@@ -105,12 +108,12 @@ export default function MapScreen() {
             key={`${p.folder}#${p.id}`}
             coordinate={{ latitude: p.lat, longitude: p.lon }}
             title={`Pothole #${p.id} · ${Math.round(p.conf_best * 100)}%`}
-            description={`${rideTime(basename(p.folder))} ride, ${videoTime(p.t_best)} in video · GPS ±${p.gps_accuracy_m != null ? Math.round(p.gps_accuracy_m) : '?'} m · tap for details`}
+            description={`${p.road.name ?? ROAD_LABEL[p.road.cls]} · ${rideTime(basename(p.folder))} ride, ${videoTime(p.t_best)} in video · tap for details`}
             onCalloutPress={() =>
               router.push({ pathname: '/history/pothole', params: { folder: p.folder, id: String(p.id) } })
             }
           >
-            <View style={[styles.pin, focus === p && styles.pinFocus]}>
+            <View style={[styles.pin, { borderColor: ROAD_COLOR[p.road.cls] }, focus === p && styles.pinFocus]}>
               {p.photoPath ? (
                 <Image source={{ uri: `file://${p.photoPath}` }} style={styles.pinImg} />
               ) : (
@@ -120,6 +123,10 @@ export default function MapScreen() {
           </Marker>
         ))}
       </MapView>
+
+      <Text style={styles.credit} pointerEvents="none">
+        {ROADS_CREDIT}
+      </Text>
 
       {/* Top: date, the rides of that day, and what is shown */}
       <View style={styles.top} pointerEvents="box-none">
@@ -146,6 +153,16 @@ export default function MapScreen() {
                 : `${total} pothole${total === 1 ? '' : 's'} · ${formatDistance(metres)}${placed.length < total ? ` · ${total - placed.length} without GPS` : ''}`}
           </Text>
         </View>
+        {placed.length > 0 ? (
+          <View style={styles.legend}>
+            {(['main', 'secondary', 'local', 'lane'] as const).map((c) => (
+              <View key={c} style={styles.legendItem}>
+                <View style={[styles.legendDot, { backgroundColor: ROAD_COLOR[c] }]} />
+                <Text style={styles.legendText}>{ROAD_LABEL[c].split(' ')[0]}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -191,7 +208,28 @@ const styles = StyleSheet.create({
     backgroundColor: color.surface,
     overflow: 'hidden',
   },
-  pinFocus: { borderColor: color.accent, width: 52, height: 52, borderRadius: 26 },
+  pinFocus: { width: 52, height: 52, borderRadius: 26, borderWidth: 3.5 },
+  legend: {
+    flexDirection: 'row',
+    gap: space.md,
+    paddingHorizontal: space.md,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: 'rgba(24,27,30,0.85)',
+  },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  legendDot: { width: 8, height: 8, borderRadius: 4 },
+  legendText: { ...type.caption, color: color.textMuted },
+  credit: {
+    position: 'absolute',
+    right: space.sm,
+    bottom: 96,
+    ...type.caption,
+    fontSize: 10,
+    color: 'rgba(236,233,226,0.7)',
+    textShadowColor: 'rgba(0,0,0,0.8)',
+    textShadowRadius: 3,
+  },
   pinImg: { width: '100%', height: '100%' },
   pinDot: { backgroundColor: color.danger },
 });

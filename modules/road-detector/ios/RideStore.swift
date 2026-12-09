@@ -38,8 +38,15 @@ enum RideStore {
   static func read(_ folder: String) throws -> [String: Any] {
     let dir = try checked(folder)
     let fm = FileManager.default
+    let motion = vertical(dir.appendingPathComponent("motion.jsonl"))
     let potholes: [[String: Any]] = lines(dir.appendingPathComponent("potholes.jsonl")).map { p in
       var p = p
+      // Largest up-down jolt from just before the pothole left the picture to 1.2 s after: if the vehicle went
+      // over it, the jolt shows here. Not checked: the rider may have gone round it, or hit something else.
+      if let tl = p["t_last"] as? Double, !motion.isEmpty {
+        let w = motion.filter { $0.t >= tl - 0.3 && $0.t <= tl + 1.2 }
+        if let m = w.map({ abs($0.v) }).max() { p["bump_g"] = (m * 100).rounded() / 100 }
+      }
       if let photo = p["photo"] as? String {
         let path = dir.appendingPathComponent(photo).path
         if fm.fileExists(atPath: path) { p["photoPath"] = path }
@@ -73,6 +80,17 @@ enum RideStore {
 
   static func saveSettings(_ json: String) throws {
     try json.write(to: settingsURL, atomically: true, encoding: .utf8)
+  }
+
+  /// Vertical acceleration (in g, gravity removed) over time, from motion.jsonl; empty for older rides.
+  private static func vertical(_ url: URL) -> [(t: Double, v: Double)] {
+    lines(url).compactMap { m in
+      guard let t = m["t"] as? Double, let gx = m["gx"] as? Double, let gy = m["gy"] as? Double,
+            let gz = m["gz"] as? Double, let ax = m["ax"] as? Double, let ay = m["ay"] as? Double,
+            let az = m["az"] as? Double else { return nil }
+      let n = max(1e-9, (gx * gx + gy * gy + gz * gz).squareRoot())
+      return (t: t, v: (ax * gx + ay * gy + az * gz) / n)
+    }
   }
 
   /// Metres along the GPS track, using only fixes with a reported accuracy of 20 m or better.

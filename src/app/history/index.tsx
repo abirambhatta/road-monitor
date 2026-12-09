@@ -1,10 +1,13 @@
 import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
+import { useMemo, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { deleteRide, type PotholeRecord, type RideSummary } from '../../../modules/road-detector';
 import { DayPicker } from '../../components/DayPicker';
 import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
+import { rankPotholes } from '../../domain/priority';
+import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, type RoadMatch } from '../../domain/roads';
 import {
   formatDistance,
   formatMinutes,
@@ -20,6 +23,14 @@ export default function HistoryScreen() {
   const content = useContentStyle();
   const { rides, days, day, setDay, dayRides, counts, error, reload } = useRideDays();
   const { details } = useRideDetails(dayRides);
+  const [view, setView] = useState<'rides' | 'priority'>('rides');
+  const ranked = useMemo(
+    () =>
+      view === 'priority' && details
+        ? rankPotholes(dayRides.flatMap((r) => (details[r.folder]?.potholes ?? []).map((p) => ({ p, folder: r.folder }))))
+        : [],
+    [view, details, dayRides],
+  );
 
   if (rides && rides.length === 0) {
     return (
@@ -65,7 +76,49 @@ export default function HistoryScreen() {
         <Stat value={formatDistance(metres)} label="Ridden (GPS)" />
       </View>
 
-      {dayRides.map((r) => {
+      <View style={styles.segment}>
+        {(
+          [
+            ['rides', 'By ride'],
+            ['priority', 'By priority'],
+          ] as const
+        ).map(([k, label]) => (
+          <Pressable
+            key={k}
+            onPress={() => setView(k)}
+            style={[styles.segItem, view === k && styles.segActive]}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: view === k }}
+          >
+            <Text style={[styles.segText, view === k && styles.segTextActive]}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      {view === 'priority' ? (
+        <Group
+          title={`Priority · ${ranked.length} pothole${ranked.length === 1 ? '' : 's'}`}
+          footer={`Main roads first, then secondary roads, local roads and gallis, and service lanes; within each, the potholes the app is surest about. Size and depth are not part of it yet (not measured). ${ROADS_CREDIT}.`}
+        >
+          {details == null ? (
+            <Row label="Loading…" />
+          ) : ranked.length === 0 ? (
+            <Row label="No pothole records on this day" />
+          ) : (
+            ranked.map(({ p, folder, road }, i) => (
+              <PotholeRow
+                key={`${folder}#${p.id}`}
+                p={p}
+                rank={i + 1}
+                road={road}
+                onPress={() => router.push({ pathname: '/history/pothole', params: { folder, id: String(p.id) } })}
+              />
+            ))
+          )}
+        </Group>
+      ) : null}
+
+      {view === 'rides' && dayRides.map((r) => {
         const d = details?.[r.folder];
         const facts = [
           formatMinutes(r.durationS),
@@ -107,7 +160,17 @@ export default function HistoryScreen() {
   );
 }
 
-function PotholeRow({ p, onPress }: { p: PotholeRecord; onPress: () => void }) {
+function PotholeRow({
+  p,
+  onPress,
+  rank,
+  road,
+}: {
+  p: PotholeRecord;
+  onPress: () => void;
+  rank?: number;
+  road?: RoadMatch;
+}) {
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.pRow, pressed && styles.pressed]}>
       {p.photoPath ? (
@@ -118,7 +181,18 @@ function PotholeRow({ p, onPress }: { p: PotholeRecord; onPress: () => void }) {
         </View>
       )}
       <View style={styles.pMain}>
-        <Text style={styles.pTitle}>Pothole #{p.id}</Text>
+        <Text style={styles.pTitle}>
+          {rank != null ? `${rank}. ` : ''}Pothole #{p.id}
+        </Text>
+        {road ? (
+          <View style={styles.road}>
+            <View style={[styles.roadDot, { backgroundColor: ROAD_COLOR[road.cls] }]} />
+            <Text style={styles.roadText} numberOfLines={1}>
+              {ROAD_LABEL[road.cls]}
+              {road.name ? ` · ${road.name}` : ''}
+            </Text>
+          </View>
+        ) : null}
         <Text style={styles.pDetail}>
           {videoTime(p.t_best)} in video · {Math.round(p.conf_best * 100)}% ·{' '}
           {p.lat != null && p.gps_accuracy_m != null ? `GPS ±${Math.round(p.gps_accuracy_m)} m` : 'no GPS'}
@@ -152,4 +226,12 @@ const styles = StyleSheet.create({
   pMain: { flex: 1, gap: 2 },
   pTitle: { ...type.body, color: color.text },
   pDetail: { ...type.footnote, color: color.textMuted },
+  road: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  roadDot: { width: 8, height: 8, borderRadius: 4 },
+  roadText: { ...type.footnote, color: color.text, flexShrink: 1 },
+  segment: { flexDirection: 'row', backgroundColor: color.surface, borderRadius: radius.md, padding: 3 },
+  segItem: { flex: 1, paddingVertical: 8, borderRadius: radius.sm, alignItems: 'center' },
+  segActive: { backgroundColor: color.surfaceRaised },
+  segText: { ...type.footnote, color: color.textMuted },
+  segTextActive: { color: color.text, fontWeight: '600' },
 });

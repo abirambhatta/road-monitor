@@ -234,7 +234,7 @@ export default function InspectScreen() {
       : !status.modelLoaded
         ? { text: status.modelError ?? 'No model', dot: color.danger }
         : {
-            text: `Model ${status.fps.toFixed(0)}/s · ${status.inferenceMs.toFixed(0)} ms${status.cameraFps ? ` · cam ${Math.round(status.cameraFps)}` : ''}${status.thermal === 'serious' || status.thermal === 'critical' ? ' · hot' : ''}`,
+            text: `Model ${status.fps.toFixed(0)}/s · ${status.inferenceMs.toFixed(0)} ms${status.cameraFps ? ` · cam ${Math.round(status.cameraFps)}` : ''}${status.display === 'live-preview' ? ' · live view' : ''}${status.thermal === 'serious' || status.thermal === 'critical' ? ' · hot' : ''}`,
             dot: status.thermal === 'serious' || status.thermal === 'critical' ? color.accent : color.ok,
           };
 

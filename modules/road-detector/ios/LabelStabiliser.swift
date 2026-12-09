@@ -28,6 +28,9 @@ import Foundation
 ///   vehicle's edge, and not when it overlaps a box seen in this frame;
 /// - thin boxes stuck to the vehicle's edge of the frame (`vehicleStrip`, `vehicleMaxHeight`) are ignored:
 ///   that is the vehicle's own body (bonnet / fairing).
+/// - once a confirmed object's box reaches `exitAt` towards the vehicle's edge while moving that way, it is no
+///   longer drawn (72% of the remaining blinks were half-visible objects passing under the vehicle; replay:
+///   blinks 58 → 23, duplicates 4 → 1, boxes with no model box under them 138 → 117, at conf ≥ 0.10);
 /// Checked by replaying laptop-model detections of every frame of ride video CXSO7485 (3,968 frames) through the
 /// old and new rules (`ml/tools/box_check/`): two boxes on one object 28 → 4, drawn boxes with no model box under
 /// them 472 → 200, distance from the model's box (90th percentile) 0.42 → 0 box heights; cost: visible blinks
@@ -63,6 +66,7 @@ final class LabelStabiliser {
     var vy: CGFloat = 0
     var last: Double
     var raw: CGRect = .zero       // the model's box in the last matched frame
+    var exited = false            // reached the vehicle's edge while moving that way: no longer drawn
     var hits: Int = 1
     var confirmed: Bool = false
     var votes: [Int: Float]
@@ -111,6 +115,10 @@ final class LabelStabiliser {
   var maxGrowth: CGFloat = 4
   /// A coasting box whose vehicle-side edge is past this point (frame fraction) is passing under the vehicle.
   var leaveAt: CGFloat = 0.95
+  /// A confirmed object whose box reaches this far towards the vehicle's edge while moving that way is passing
+  /// under the vehicle: it is no longer drawn, even if the model sees it again (it flickers on half-visible
+  /// objects). Its pothole record is unaffected.
+  var exitAt: CGFloat = 0.97
 
   /// Class id that gets pothole records.
   var potholeClass = 0
@@ -201,9 +209,16 @@ final class LabelStabiliser {
     }
     lastTrackIds = ids
 
+    for i in tracks.indices where tracks[i].confirmed && tracks[i].last == t && !tracks[i].exited {
+      let k = tracks[i]
+      if vehicleAtTop ? (k.raw.minY <= 1 - exitAt && k.vy < 0) : (k.raw.maxY >= exitAt && k.vy > 0) {
+        tracks[i].exited = true
+      }
+    }
+
     var shown: [Detection] = []
     var coasting: [Detection] = []
-    for k in tracks where k.confirmed {
+    for k in tracks where k.confirmed && !k.exited {
       if k.last == t {
         shown.append(Detection(cls: k.label, conf: k.conf, rect: k.raw))
       } else if t - k.last <= coastS && k.hits >= coastMinHits {

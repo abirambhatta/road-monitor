@@ -9,6 +9,12 @@ import UIKit
 /// `captureQueue` (recording happens there); the model runs on `inferenceQueue`, one frame at
 /// a time (a new frame is skipped while the model is busy, as in Apple's live-capture sample);
 /// boxes are drawn on the main thread.
+///
+/// What is on screen: each frame the model has checked is shown together with its boxes, in one main-thread
+/// step (`frameLayer`), like the laptop detector page. The camera's own live preview (`previewLayer`) comes
+/// through a separate pipeline with its own delay (strong stabilisation delays it differently from the frames the
+/// model gets), so boxes drawn over it sat on a slightly different moment of the picture and seemed to move.
+/// The live preview is only shown until the first checked frame arrives, or if the frame layer fails.
 final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDelegate {
   let onStatus = EventDispatcher()
   let onExportProgress = EventDispatcher()
@@ -23,6 +29,10 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private let videoOutput = AVCaptureVideoDataOutput()
   private var videoInput: AVCaptureDeviceInput?
   private let previewLayer: AVCaptureVideoPreviewLayer
+  /// Shows the frames the model checked, turned portrait like the preview. Main thread.
+  private let frameLayer = AVSampleBufferDisplayLayer()
+  private var showingFrames = false   // main thread: frameLayer is in use (boxes are mapped onto it)
+  private var shownSize = CGSize(width: 1920, height: 1080)   // main thread: size of the frame on screen
   private let overlay = CALayer()
 
   private static var sharedDetector: Detector?
@@ -87,6 +97,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     backgroundColor = .black
     previewLayer.videoGravity = .resizeAspectFill
     layer.addSublayer(previewLayer)
+    frameLayer.videoGravity = .resizeAspectFill
+    layer.addSublayer(frameLayer)
     overlay.masksToBounds = true
     layer.addSublayer(overlay)
     NotificationCenter.default.addObserver(self, selector: #selector(thermalChanged),
@@ -122,6 +134,13 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     previewLayer.frame = bounds
+    layer.masksToBounds = true
+    // Frames arrive landscape (the sensor's way round); the layer is landscape-sized and turned a quarter
+    // clockwise, as the preview's 90° rotation does.
+    frameLayer.setAffineTransform(.identity)
+    frameLayer.bounds = CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
+    frameLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+    frameLayer.setAffineTransform(CGAffineTransform(rotationAngle: .pi / 2))
     overlay.frame = bounds
     CATransaction.commit()
     applyPreviewRotation()
@@ -383,7 +402,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     skipToggle.toggle()
     var start: Job?
     if let pb, !(hot && skipToggle) {
-      let job = Job(pb: pb, pts: pts, flip: rec != nil ? recordingUpsideDown : upsideDownValue,
+      let job = Job(sb: sampleBuffer, pb: pb, pts: pts, flip: rec != nil ? recordingUpsideDown : upsideDownValue,
                     conf: confidenceValue, rec: rec)
       if busy { pending = job } else { busy = true; start = job }
     }
@@ -394,6 +413,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   }
 
   private struct Job {
+    let sb: CMSampleBuffer   // kept so the checked frame itself can be shown with its boxes
     let pb: CVPixelBuffer
     let pts: CMTime
     let flip: Bool
@@ -405,9 +425,11 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private func run(_ job: Job) {
     guard let model = RoadDetectorView.peekDetector(), model.isLoaded else {
       lock.lock(); busy = false; pending = nil; lock.unlock()
+      let sb = job.sb
+      DispatchQueue.main.async { self.show(sb); self.draw([]) }
       return
     }
-    let pb = job.pb, pts = job.pts, flip = job.flip, conf = job.conf, rec = job.rec
+    let sb = job.sb, pb = job.pb, pts = job.pts, flip = job.flip, conf = job.conf, rec = job.rec
     inferenceQueue.async {
       let t0 = CACurrentMediaTime()
       let dets = model.detect(pb, upsideDown: flip, minConfidence: conf)
@@ -438,6 +460,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
         self.inferCount += 1
         self.inferMsSum += ms
         self.potholeCount = count
+        self.show(sb)          // the frame the boxes come from, in the same step as the boxes
         self.draw(steady)
         self.emitStatus(force: false)
       }
@@ -473,15 +496,56 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
 
   // MARK: - Drawing (main thread)
 
+  /// Puts a checked frame on screen at once. Falls back to the live preview if the layer fails.
+  private func show(_ sb: CMSampleBuffer) {
+    if let atts = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true), CFArrayGetCount(atts) > 0 {
+      let dict = unsafeBitCast(CFArrayGetValueAtIndex(atts, 0), to: CFMutableDictionary.self)
+      CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                           Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+    }
+    if let fd = CMSampleBufferGetFormatDescription(sb) {
+      let d = CMVideoFormatDescriptionGetDimensions(fd)
+      shownSize = CGSize(width: Int(d.width), height: Int(d.height))
+    }
+    let failed: Bool
+    if #available(iOS 17.0, *) {
+      let r = frameLayer.sampleBufferRenderer
+      if r.status == .failed { r.flush() }
+      r.enqueue(sb)
+      failed = r.status == .failed
+    } else {
+      if frameLayer.status == .failed { frameLayer.flush() }
+      frameLayer.enqueue(sb)
+      failed = frameLayer.status == .failed
+    }
+    let use = !failed
+    if use != showingFrames {
+      showingFrames = use
+      frameLayer.isHidden = !use
+      emitStatus(force: true)
+    }
+  }
+
+  /// Where a box (frame coordinates, 0-1, top-left origin) is on screen.
+  private func screenRect(_ r: CGRect) -> CGRect {
+    guard showingFrames else { return previewLayer.layerRectConverted(fromMetadataOutputRect: r) }
+    // Aspect fill of the landscape frame inside frameLayer's landscape bounds, then frameLayer's own turn.
+    let b = frameLayer.bounds
+    let s = max(b.width / shownSize.width, b.height / shownSize.height)
+    let w = shownSize.width * s, h = shownSize.height * s
+    let local = CGRect(x: (b.width - w) / 2 + r.minX * w, y: (b.height - h) / 2 + r.minY * h,
+                       width: r.width * w, height: r.height * h)
+    return frameLayer.convert(local, to: overlay)
+  }
+
   private func draw(_ dets: [Detection]) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     overlay.sublayers?.forEach { $0.removeFromSuperlayer() }
     if showBoxes {
       for d in dets {
-        // Buffer coordinates are the capture device's own coordinates, which the preview
-        // layer converts for its rotation and aspect fill.
-        let r = previewLayer.layerRectConverted(fromMetadataOutputRect: d.rect)
+        // Boxes are in the frame's own coordinates; mapped onto the frame shown (or the live preview).
+        let r = screenRect(d.rect)
         let color = BoxedVideoExporter.colors[max(0, min(BoxedVideoExporter.colors.count - 1, d.cls))]
         let box = CAShapeLayer()
         box.frame = r
@@ -544,6 +608,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "recording": recording,
       "stabilization": stabilizationName,
       "cameraFps": cameraFps,
+      "display": showingFrames ? "checked-frames" : "live-preview",
     ]
     if let err = d?.loadError { payload["modelError"] = err }
     onStatus(payload)
