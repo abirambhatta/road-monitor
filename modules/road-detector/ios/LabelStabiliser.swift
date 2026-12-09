@@ -16,7 +16,27 @@ import Foundation
 /// 5. The box glides (alpha-beta filter on the centre, smoothed size); the confidence is smoothed.
 ///
 /// Boxes are in frame fractions (0...1), as `Detector` returns them. Not thread-safe: use from one queue.
+///
+/// Pothole records (added 2026-12-09, not in the Python version; they do not change the boxes drawn):
+/// for each confirmed object labelled pothole, the closest clear view is kept (the largest raw box that does
+/// not touch the frame edge). When the object is forgotten, or on `flushPotholes()`, it is handed out once as
+/// a `Finished` record. `lastTrackIds` gives the object id of each detection in the last update, and
+/// `lastNewBest` the pothole ids whose closest view improved in that frame (so the caller can take a photo).
 final class LabelStabiliser {
+  /// One pothole, handed out once when it leaves view (or when the ride stops).
+  struct Finished {
+    let id: Int
+    let label: Int
+    let firstT: Double
+    let lastT: Double
+    let hits: Int
+    let bestT: Double
+    let bestRect: CGRect
+    let bestConf: Float
+    /// False when every view of it touched the frame edge (box and photo are cut off).
+    let viewClear: Bool
+  }
+
   private struct Track {
     let id: Int
     var cx: CGFloat
@@ -32,6 +52,12 @@ final class LabelStabiliser {
     var label: Int = -1
     var conf: Float
     var best: Float
+    var firstT: Double = 0
+    var viewT: Double = -1        // time of the closest clear view so far (-1 = none yet)
+    var viewRect: CGRect = .zero
+    var viewConf: Float = 0
+    var viewClear = false
+    var photoArea: CGFloat = 0    // box area when the last photo was asked for
 
     func predicted(_ t: Double) -> CGRect {
       let dt = CGFloat(t - last)
@@ -57,17 +83,56 @@ final class LabelStabiliser {
   var confSmooth: Float = 0.8
   var showFloor: Float = 0.8
 
+  /// Class id that gets pothole records.
+  var potholeClass = 0
+  /// A view whose box comes this close (frame fraction) to an edge is cut off; a clear view always wins over it.
+  var edgeMargin: CGFloat = 0.01
+  /// A new photo is asked for only when the kept view is this much larger than the last photo (or newly clear).
+  var photoGrowth: CGFloat = 1.15
+
   private var tracks: [Track] = []
   private var nextId = 1
+  private(set) var lastTrackIds: [Int] = []
+  private(set) var lastNewBest: [(id: Int, rect: CGRect)] = []
+  /// Potholes confirmed this ride (each counted once).
+  private(set) var potholeCount = 0
+  private var finished: [Finished] = []
 
   func reset() {
     tracks.removeAll()
     nextId = 1
+    lastTrackIds = []
+    lastNewBest = []
+    potholeCount = 0
+    finished = []
+  }
+
+  /// Potholes that left view since the last call.
+  func takeFinished() -> [Finished] {
+    let f = finished
+    finished = []
+    return f
+  }
+
+  /// End of the ride: every pothole still being tracked, plus any not yet taken.
+  func flushPotholes() -> [Finished] {
+    for k in tracks { finish(k) }
+    tracks.removeAll()
+    return takeFinished()
+  }
+
+  private func finish(_ k: Track) {
+    guard k.confirmed, k.label == potholeClass, k.viewT >= 0 else { return }
+    finished.append(Finished(id: k.id, label: k.label, firstT: k.firstT, lastT: k.last, hits: k.hits,
+                             bestT: k.viewT, bestRect: k.viewRect, bestConf: k.viewConf, viewClear: k.viewClear))
   }
 
   /// One checked frame at time `t` (seconds). Returns the steady boxes to draw now.
   func update(_ dets: [Detection], time t: Double) -> [Detection] {
+    for k in tracks where t - k.last > maxGapS { finish(k) }
     tracks.removeAll { t - $0.last > maxGapS }
+    var ids = Array(repeating: 0, count: dets.count)
+    lastNewBest = []
 
     var pairs: [(score: CGFloat, ti: Int, di: Int)] = []
     for (ti, k) in tracks.enumerated() {
@@ -84,17 +149,24 @@ final class LabelStabiliser {
       usedT.insert(p.ti)
       usedD.insert(p.di)
       match(&tracks[p.ti], dets[p.di], t)
+      ids[p.di] = tracks[p.ti].id
+      keepView(&tracks[p.ti], dets[p.di], t)
     }
     for (di, d) in dets.enumerated() where !usedD.contains(di) {
       var k = Track(id: nextId, cx: d.rect.midX, cy: d.rect.midY, w: d.rect.width, h: d.rect.height,
                     last: t, votes: [d.cls: d.conf], conf: d.conf, best: d.conf)
+      k.firstT = t
+      ids[di] = nextId
       nextId += 1
       if confirmHits <= 1 {
         k.confirmed = true
         k.label = d.cls
+        if k.label == potholeClass { potholeCount += 1 }
       }
+      if k.confirmed { keepView(&k, d, t) }
       tracks.append(k)
     }
+    lastTrackIds = ids
 
     var shown: [Detection] = []
     for k in tracks where k.confirmed {
@@ -106,6 +178,27 @@ final class LabelStabiliser {
       }
     }
     return shown
+  }
+
+  /// Keeps the closest view of a confirmed pothole: the largest raw box, and a box clear of the frame edge
+  /// always beats one that touches it (a cut-off box is kept only until a clear one arrives).
+  private func keepView(_ k: inout Track, _ d: Detection, _ t: Double) {
+    guard k.confirmed, k.label == potholeClass else { return }
+    let r = d.rect
+    let area = r.width * r.height
+    let clear = r.minX > edgeMargin && r.minY > edgeMargin && r.maxX < 1 - edgeMargin && r.maxY < 1 - edgeMargin
+    let better = k.viewT < 0 || (clear && !k.viewClear) ||
+      (clear == k.viewClear && area > k.viewRect.width * k.viewRect.height)
+    guard better else { return }
+    let newlyClear = clear && !k.viewClear
+    k.viewT = t
+    k.viewRect = r
+    k.viewConf = d.conf
+    k.viewClear = clear
+    if newlyClear || k.photoArea == 0 || area >= k.photoArea * photoGrowth {
+      k.photoArea = area
+      lastNewBest.append((id: k.id, rect: r))
+    }
   }
 
   private func match(_ k: inout Track, _ d: Detection, _ t: Double) {
@@ -132,6 +225,7 @@ final class LabelStabiliser {
     if !k.confirmed && k.hits >= confirmHits {
       k.confirmed = true
       k.label = k.votes.max { $0.value < $1.value }?.key ?? d.cls
+      if k.label == potholeClass { potholeCount += 1 }
     }
   }
 

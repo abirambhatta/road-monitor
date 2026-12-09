@@ -13,8 +13,10 @@ export type DetectorStatus = {
   /** Average time the model takes per frame, in ms. */
   inferenceMs: number;
   thermal: 'nominal' | 'fair' | 'serious' | 'critical' | 'unknown';
-  /** Potholes counted this ride (seen in at least 3 checked frames). */
+  /** Potholes counted this ride: tracked objects confirmed as pothole (each counted once). */
   potholes: number;
+  /** Camera frame rate really in use (30 or 60). */
+  cameraFps?: number;
   recording: boolean;
   /** Video stabilisation really in use: off, standard, cinematic, cinematicExtended, cinematicExtendedEnhanced. */
   stabilization?: string;
@@ -47,16 +49,17 @@ export type RoadDetectorViewProps = ViewProps & {
   /** The phone is held with its top to the right, so the camera image is upside down. */
   upsideDown?: boolean;
   showBoxes?: boolean;
+  /** Camera frames per second: 30 (default) or 60. Change only while not recording. */
+  frameRate?: 30 | 60;
   onStatus?: (event: NativeSyntheticEvent<DetectorStatus>) => void;
   onExportProgress?: (event: NativeSyntheticEvent<{ progress: number }>) => void;
   onRecordingFinished?: (event: NativeSyntheticEvent<RecordingFinished>) => void;
 };
 
 export type RoadDetectorHandle = {
-  /** Starts recording the ride; resolves with the ride folder path. */
+  /** Starts recording the ride; resolves with the ride folder path. The native side records GPS itself
+   *  (gps.jsonl, with course and heading) and writes one record + photo per pothole (potholes.jsonl). */
   startRecording(): Promise<string>;
-  /** Adds a GPS fix to the ride being recorded (gps.jsonl); ignored when not recording. */
-  logLocation(lat: number, lon: number, accuracy: number | null, speed: number | null, unixMs: number): Promise<void>;
   /** Stops; resolves once the clean video is saved. The boxed copy follows via onRecordingFinished. */
   stopRecording(): Promise<RecordingStopped>;
 };

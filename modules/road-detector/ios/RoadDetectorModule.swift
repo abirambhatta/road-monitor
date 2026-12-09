@@ -44,13 +44,12 @@ public final class RoadDetectorModule: Module {
       Prop("showBoxes") { (view: RoadDetectorView, value: Bool?) in
         view.showBoxes = value ?? true
       }
+      Prop("frameRate") { (view: RoadDetectorView, value: Int?) in
+        view.setFrameRate(value)
+      }
 
       AsyncFunction("startRecording") { (view: RoadDetectorView) -> String in
         try view.startRecording()
-      }.runOnQueue(.main)
-
-      AsyncFunction("logLocation") { (view: RoadDetectorView, lat: Double, lon: Double, accuracy: Double?, speed: Double?, unixMs: Double) in
-        view.logLocation(lat: lat, lon: lon, accuracy: accuracy, speed: speed, unixMs: unixMs)
       }.runOnQueue(.main)
 
       AsyncFunction("stopRecording") { (view: RoadDetectorView, promise: Promise) in

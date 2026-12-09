@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import ExpoModulesCore
 import UIKit
 
@@ -26,8 +27,12 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
 
   private static var sharedDetector: Detector?
   private static let detectorLock = NSLock()
-  private let counter = PotholeCounter()
-  private let stabiliser = LabelStabiliser()   // steady boxes and labels; lives on inferenceQueue
+  private let stabiliser = LabelStabiliser()   // steady boxes, labels and pothole records; lives on inferenceQueue
+  /// Photo of each pothole's closest clear view so far, by object id. inferenceQueue.
+  private var potholePhotos: [Int: CGImage] = [:]
+  private static let photoContext = CIContext(options: [.cacheIntermediates: false])
+  /// GPS for the ride being recorded. Main thread.
+  private var location: RideLocation?
 
   // Shared between threads, guarded by `lock`.
   private let lock = NSLock()
@@ -43,6 +48,10 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private var strongStabilization = true   // strongest mode the camera format offers; false = standard
   private var stabilizationName = "off"     // the mode that is really active, for the status and ride.json
   private var focusLocked = false
+  private var frameRateProp = 30        // main thread: the rate asked for (30 or 60)
+  private var appliedFrameRate = 30     // main thread: the rate last sent to the camera
+  private var wantedFps = 30            // sessionQueue copy
+  private var cameraFps = 0.0           // the rate really in use, for the status and ride.json
   var confidence: Float {
     get { lock.lock(); defer { lock.unlock() }; return confidenceValue }
     set { lock.lock(); confidenceValue = newValue; lock.unlock() }
@@ -64,7 +73,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private var lastStatus = 0.0
   private var fps = 0.0
   private var inferMs = 0.0
-  private var potholeCount = 0      // main thread copy of counter.count
+  private var potholeCount = 0      // main thread copy of stabiliser.potholeCount
 
   required init(appContext: AppContext? = nil) {
     previewLayer = AVCaptureVideoPreviewLayer(session: session)
@@ -117,7 +126,12 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     if window == nil {
       // Leaving the screen while recording: close the ride properly so the video plays.
       lock.lock(); let rec = recorder; recorder = nil; lock.unlock()
-      rec?.finish { _ in }
+      location?.stop()
+      location = nil
+      if let rec {
+        flushPotholes(into: rec)
+        rec.finish { _ in }
+      }
     }
     updateRunning()
   }
@@ -142,6 +156,27 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     guard t != lensType || !configured else { return }
     lensType = t
     if configured { sessionQueue.async { self.switchInput() } }
+  }
+
+  /// 30 (default) or 60 frames per second. A change during a recording waits until Stop.
+  func setFrameRate(_ value: Int?) {
+    frameRateProp = (value ?? 30) >= 60 ? 60 : 30
+    applyFrameRateProp()
+  }
+
+  /// Main thread.
+  private func applyFrameRateProp() {
+    lock.lock(); let recording = recorder != nil; lock.unlock()
+    let f = frameRateProp
+    guard !recording, f != appliedFrameRate else { return }
+    appliedFrameRate = f
+    sessionQueue.async {
+      self.wantedFps = f
+      if self.configured {
+        self.applyFrameRate()
+        self.applyStabilization()
+      }
+    }
   }
 
   func setFocusLocked(_ value: Bool) {
@@ -184,8 +219,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     videoOutput.setSampleBufferDelegate(self, queue: captureQueue)
     if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
     session.commitConfiguration()
-    applyStabilization()   // after commit: the camera format chosen by the preset is active only then
-    applyFrameRate()
+    applyFrameRate()       // after commit: the camera format chosen by the preset is active only then
+    applyStabilization()   // after the frame rate, which may switch the camera format
     applyFocus()
     configured = true
     DispatchQueue.main.async { self.applyPreviewRotation() }
@@ -202,9 +237,13 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     } else if let old = videoInput, session.canAddInput(old) {
       session.addInput(old)
     }
+    // A 60 fps format chosen by hand switches the session off its preset; go back to 1080p for the new lens.
+    if session.sessionPreset != .hd1920x1080, session.canSetSessionPreset(.hd1920x1080) {
+      session.sessionPreset = .hd1920x1080
+    }
     session.commitConfiguration()
-    applyStabilization()
     applyFrameRate()
+    applyStabilization()
     applyFocus()
     DispatchQueue.main.async { self.applyPreviewRotation() }
   }
@@ -253,15 +292,41 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     }
   }
 
-  /// 30 fps is enough for the model and keeps the recording small.
+  /// 30 fps (default) keeps the recording small; 60 fps gives shorter exposures, so less motion blur at
+  /// riding speed. If the current camera format cannot run at the wanted rate, a 1920x1080 format that can
+  /// is chosen, preferring the same pixel format and the strongest stabilisation. sessionQueue.
   private func applyFrameRate() {
     guard let dev = videoInput?.device, (try? dev.lockForConfiguration()) != nil else { return }
-    let want = CMTime(value: 1, timescale: 30)
-    if dev.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameDuration <= want && $0.maxFrameDuration >= want }) {
+    let want = CMTime(value: 1, timescale: CMTimeScale(wantedFps))
+    // Compare frame durations exactly: setting a duration outside the range raises an exception.
+    func can(_ f: AVCaptureDevice.Format) -> Bool {
+      f.videoSupportedFrameRateRanges.contains { $0.minFrameDuration <= want && $0.maxFrameDuration >= want }
+    }
+    if !can(dev.activeFormat) {
+      let sub = CMFormatDescriptionGetMediaSubType(dev.activeFormat.formatDescription)
+      func rank(_ f: AVCaptureDevice.Format) -> Int {
+        var r = CMFormatDescriptionGetMediaSubType(f.formatDescription) == sub ? 10 : 0
+        if f.isVideoStabilizationModeSupported(.cinematicExtended) { r += 2 }
+        if f.isVideoStabilizationModeSupported(.cinematic) { r += 1 }
+        return r
+      }
+      let options = dev.formats.filter { f in
+        let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+        return d.width == 1920 && d.height == 1080 && can(f)
+      }
+      if let best = options.max(by: { rank($0) < rank($1) }) { dev.activeFormat = best }
+    }
+    if can(dev.activeFormat) {
       dev.activeVideoMinFrameDuration = want
       dev.activeVideoMaxFrameDuration = want
     }
+    let secs = CMTimeGetSeconds(dev.activeVideoMinFrameDuration)
     dev.unlockForConfiguration()
+    let actual = secs > 0 ? (1 / secs).rounded() : 0
+    DispatchQueue.main.async {
+      self.cameraFps = actual
+      self.emitStatus(force: true)
+    }
   }
 
   /// Road distance barely changes while riding, so a locked focus stops autofocus "hunting".
@@ -299,7 +364,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     }
     lock.lock()
     let rec = recorder
-    // When the phone is hot, check every other frame (about 15 per second instead of 30).
+    // When the phone is hot, check every other frame (half the camera rate).
     let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
     skipToggle.toggle()
     let skip = busy || (hot && skipToggle)
@@ -320,10 +385,21 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       let t0 = CACurrentMediaTime()
       let dets = model.detect(pb, upsideDown: flip, minConfidence: conf)
       let ms = (CACurrentMediaTime() - t0) * 1000
-      rec?.logDetections(dets, at: pts)
-      self.counter.update(dets, time: CMTimeGetSeconds(pts))   // counter lives on inferenceQueue
       let steady = self.stabiliser.update(dets, time: CMTimeGetSeconds(pts))
-      let count = self.counter.count
+      rec?.logDetections(dets, tracks: self.stabiliser.lastTrackIds, at: pts)
+      if let rec {
+        // Photo of each pothole whose closest clear view just improved; written when it leaves view.
+        for v in self.stabiliser.lastNewBest {
+          if let img = RoadDetectorView.photo(of: v.rect, in: pb, upsideDown: flip) { self.potholePhotos[v.id] = img }
+        }
+        for p in self.stabiliser.takeFinished() {
+          rec.logPothole(p, photo: self.potholePhotos.removeValue(forKey: p.id))
+        }
+      } else {
+        _ = self.stabiliser.takeFinished()
+        self.potholePhotos.removeAll()
+      }
+      let count = self.stabiliser.potholeCount
       self.lock.lock(); self.busy = false; self.lock.unlock()
       DispatchQueue.main.async {
         self.inferCount += 1
@@ -332,6 +408,33 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
         self.draw(steady)
         self.emitStatus(force: false)
       }
+    }
+  }
+
+  // MARK: - Pothole photos and records
+
+  /// A small upright photo around a box (the box plus half its size each side), at most 480 px. inferenceQueue.
+  private static func photo(of rect: CGRect, in pb: CVPixelBuffer, upsideDown: Bool) -> CGImage? {
+    let w = CGFloat(CVPixelBufferGetWidth(pb)), h = CGFloat(CVPixelBufferGetHeight(pb))
+    let r = rect.insetBy(dx: -max(rect.width * 0.5, 0.06), dy: -max(rect.height * 0.5, 0.06))
+      .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    guard !r.isNull, r.width > 0, r.height > 0 else { return nil }
+    // Boxes are top-left based; Core Image puts the origin at the bottom-left.
+    let px = CGRect(x: r.minX * w, y: (1 - r.maxY) * h, width: r.width * w, height: r.height * h).integral
+    var img = CIImage(cvPixelBuffer: pb).cropped(to: px)
+    if upsideDown { img = img.oriented(.down) }
+    let scale = min(1, 480 / max(px.width, px.height))
+    img = img.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    return photoContext.createCGImage(img, from: img.extent)
+  }
+
+  /// Writes every pothole still being tracked (end of the ride). Must run before `rec.finish`.
+  private func flushPotholes(into rec: RideRecorder) {
+    inferenceQueue.sync {
+      for p in stabiliser.flushPotholes() {
+        rec.logPothole(p, photo: potholePhotos.removeValue(forKey: p.id))
+      }
+      potholePhotos.removeAll()
     }
   }
 
@@ -407,6 +510,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "potholes": potholeCount,
       "recording": recording,
       "stabilization": stabilizationName,
+      "cameraFps": cameraFps,
     ]
     if let err = d?.loadError { payload["modelError"] = err }
     onStatus(payload)
@@ -425,7 +529,15 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     let flip = upsideDownValue
     lock.unlock()
     let size = frameSize
-    let rec = try RideRecorder(width: Int(size.width), height: Int(size.height), upsideDown: flip, meta: [
+    // The real camera rate right now (the async status copy can lag just after the 30/60 switch).
+    let fps: Double = sessionQueue.sync {
+      guard let dev = videoInput?.device else { return 0 }
+      let s = CMTimeGetSeconds(dev.activeVideoMinFrameDuration)
+      return s > 0 ? (1 / s).rounded() : 0
+    }
+    let rec = try RideRecorder(width: Int(size.width), height: Int(size.height), upsideDown: flip,
+                               bitRate: fps >= 50 ? 20_000_000 : 12_000_000, meta: [
+      "frame_rate": fps,
       "lens": lensType,
       "model": RoadDetectorView.peekDetector()?.modelName ?? "loading",
       "confidence": Double(confidence),
@@ -434,22 +546,19 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "stabilization": stabilizationName,
       "app": "Road Monitor",
     ])
-    inferenceQueue.sync { counter.reset(); stabiliser.reset() }
+    inferenceQueue.sync { stabiliser.reset(); potholePhotos.removeAll() }
     potholeCount = 0
     lock.lock()
     recordingUpsideDown = flip
     recorder = rec
     lock.unlock()
+    // GPS for this ride, written to gps.jsonl and used to place each pothole.
+    location?.stop()
+    let loc = RideLocation(upsideDown: flip) { [weak rec] fix in rec?.logLocation(fix) }
+    loc.start()
+    location = loc
     emitStatus(force: true)
     return rec.folder.path
-  }
-
-  /// Main thread. Adds a GPS fix to the ride being recorded (ignored when not recording).
-  func logLocation(lat: Double, lon: Double, accuracy: Double?, speed: Double?, unixMs: Double) {
-    lock.lock()
-    let rec = recorder
-    lock.unlock()
-    rec?.logLocation(lat: lat, lon: lon, accuracy: accuracy, speed: speed, unixMs: unixMs)
   }
 
   /// Finishes the clean video at once (resolves the promise), then makes the boxed copy and
@@ -459,10 +568,14 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     let rec = recorder
     recorder = nil
     lock.unlock()
+    location?.stop()
+    location = nil
+    applyFrameRateProp()   // a 30/60 change asked for during the ride
     guard let rec else {
       promise.resolve(["stopped": false])
       return
     }
+    flushPotholes(into: rec)
     let potholes = potholeCount
     rec.finish { error in
       DispatchQueue.main.async {

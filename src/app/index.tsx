@@ -100,6 +100,8 @@ export default function InspectScreen() {
   const focusBeforeStart = useRef(false);
   // Strong stabilisation (the strongest mode the camera offers) for a shaking mount; standard is the light one.
   const [strongSteady, setStrongSteady] = useState(true);
+  // Camera frame rate: 60 fps halves motion blur at riding speed; 30 fps keeps recordings small.
+  const [frameRate, setFrameRate] = useState<30 | 60>(30);
   // On-device detector (native module). Null fields until the first status arrives.
   const detector = useRef<RoadDetectorHandle>(null);
   const [status, setStatus] = useState<DetectorStatus | null>(null);
@@ -187,11 +189,8 @@ export default function InspectScreen() {
           accuracyM: loc.coords.accuracy ?? undefined,
         };
         const speed = loc.coords.speed;
+        // Shown on screen only; the native detector saves its own GPS log with the ride.
         setGps({ kind: 'fix', point, speedKmh: speed != null && speed >= 0 ? speed * 3.6 : null });
-        // Saved with the ride so detections can be placed on the map afterwards.
-        detector.current
-          ?.logLocation(point.latitude, point.longitude, loc.coords.accuracy ?? null, speed ?? null, loc.timestamp)
-          .catch(() => {});
         // Only count distance from reasonably accurate fixes.
         if (lastPoint.current && (point.accuracyM ?? 99) <= 25) {
           setDistance((d) => d + distanceM(lastPoint.current as GeoPoint, point));
@@ -305,6 +304,7 @@ export default function InspectScreen() {
           lens={lens}
           focusLocked={focusLocked}
           stabilization={strongSteady ? 'strong' : 'standard'}
+          frameRate={frameRate}
           upsideDown={side === -90}
           confidence={0.25}
           onStatus={(e) => setStatus(e.nativeEvent)}
@@ -409,6 +409,21 @@ export default function InspectScreen() {
                 >
                   <Text style={[styles.lensText, strongSteady && styles.lensTextActive]}>
                     {STEADY_LABEL[status?.stabilization ?? ''] ?? 'STB'}
+                  </Text>
+                </GlassButton>
+              ) : null}
+              {RoadDetectorView && !inspecting ? (
+                <GlassButton
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setFrameRate((v) => (v === 30 ? 60 : 30));
+                  }}
+                  style={styles.afButton}
+                  tint={frameRate === 60 ? 'rgba(242,182,50,0.28)' : undefined}
+                  accessibilityLabel={frameRate === 60 ? 'Use 30 frames per second' : 'Use 60 frames per second'}
+                >
+                  <Text style={[styles.lensText, frameRate === 60 && styles.lensTextActive]}>
+                    {status?.cameraFps ? Math.round(status.cameraFps) : frameRate}
                   </Text>
                 </GlassButton>
               ) : null}

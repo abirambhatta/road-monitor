@@ -1,11 +1,15 @@
 import AVFoundation
 import Foundation
+import UIKit
 
 /// Records one ride into its own folder:
 ///   clean.mov         the camera video as it came in (no boxes), for training later
 ///   detections.jsonl  one line per checked frame: time (s from start) + the model's boxes
-///   gps.jsonl         one line per GPS fix from the app: unix time, t (s from start), lat, lon, accuracy, speed
-///   ride.json         lens, model, start time, first-frame time, frame size, orientation
+///   gps.jsonl         one line per GPS fix: unix time, t (s from start), lat, lon, accuracy, speed, course
+///                     (direction of travel) and compass heading (true and magnetic), each with its accuracy
+///   potholes.jsonl    one line per pothole: its tracked id, times, best box, GPS at that moment, photo name
+///   potholes/<id>.jpg a photo of each pothole from its closest clear frame
+///   ride.json         lens, model, frame rate, start time, first-frame time, frame size, orientation
 /// Video frames are appended on the capture queue; detection lines arrive from the
 /// inference queue and are written on a private queue.
 final class RideRecorder {
@@ -13,6 +17,8 @@ final class RideRecorder {
   let videoURL: URL
   let logURL: URL
   let gpsURL: URL
+  let potholesURL: URL
+  let photosFolder: URL
   private let metaURL: URL
   private var meta: [String: Any] = [:]
   let upsideDown: Bool
@@ -23,6 +29,9 @@ final class RideRecorder {
   private let lock = NSLock()
   private var log: FileHandle?
   private var gps: FileHandle?
+  private var potholeLog: FileHandle?
+  /// GPS fixes so far (guarded by `lock`), used to place each pothole at the time it was seen.
+  private var fixes: [RideLocation.Fix] = []
   /// Wall-clock time (s since 1970) of the first recorded frame: links GPS fixes to video time.
   private var firstFrameUnix: Double?
   private var startPTS: CMTime = .invalid
@@ -30,7 +39,7 @@ final class RideRecorder {
   private(set) var framesWritten = 0
   private(set) var linesWritten = 0
 
-  init(width: Int, height: Int, upsideDown: Bool, meta: [String: Any]) throws {
+  init(width: Int, height: Int, upsideDown: Bool, bitRate: Int, meta: [String: Any]) throws {
     let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     let fmt = DateFormatter()
     fmt.dateFormat = "yyyy-MM-dd_HH-mm-ss"
@@ -39,6 +48,9 @@ final class RideRecorder {
     videoURL = folder.appendingPathComponent("clean.mov")
     logURL = folder.appendingPathComponent("detections.jsonl")
     gpsURL = folder.appendingPathComponent("gps.jsonl")
+    potholesURL = folder.appendingPathComponent("potholes.jsonl")
+    photosFolder = folder.appendingPathComponent("potholes")
+    try FileManager.default.createDirectory(at: photosFolder, withIntermediateDirectories: true)
     metaURL = folder.appendingPathComponent("ride.json")
     self.upsideDown = upsideDown
 
@@ -51,7 +63,7 @@ final class RideRecorder {
       AVVideoWidthKey: width,
       AVVideoHeightKey: height,
       AVVideoCompressionPropertiesKey: [
-        AVVideoAverageBitRateKey: 12_000_000,
+        AVVideoAverageBitRateKey: bitRate,
         AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
       ],
     ])
@@ -65,6 +77,8 @@ final class RideRecorder {
     log = try FileHandle(forWritingTo: logURL)
     FileManager.default.createFile(atPath: gpsURL.path, contents: nil)
     gps = try FileHandle(forWritingTo: gpsURL)
+    FileManager.default.createFile(atPath: potholesURL.path, contents: nil)
+    potholeLog = try FileHandle(forWritingTo: potholesURL)
 
     var info = meta
     info["started"] = ISO8601DateFormatter().string(from: Date())
@@ -90,7 +104,9 @@ final class RideRecorder {
       guard writer.startWriting() else { return }
       writer.startSession(atSourceTime: pts)
       startPTS = pts
-      firstFrameUnix = Date().timeIntervalSince1970
+      // Wall-clock time the frame was captured (not delivered): frame timestamps use the host clock,
+      // and stabilisation delays delivery, so subtract that delay.
+      firstFrameUnix = Date().timeIntervalSince1970 - max(0, CACurrentMediaTime() - CMTimeGetSeconds(pts))
     }
     guard writer.status == .writing, input.isReadyForMoreMediaData else { return }
     if input.append(sampleBuffer) { framesWritten += 1 }
@@ -103,10 +119,15 @@ final class RideRecorder {
     return CMTimeGetSeconds(CMTimeSubtract(pts, startPTS))
   }
 
-  /// Inference queue.
-  func logDetections(_ dets: [Detection], at pts: CMTime) {
+  /// Inference queue. `tracks[i]` is the tracked object id given to `dets[i]` (same order), if known.
+  func logDetections(_ dets: [Detection], tracks: [Int] = [], at pts: CMTime) {
     guard let t = seconds(at: pts), t >= 0 else { return }
-    let line: [String: Any] = ["t": (t * 1000).rounded() / 1000, "boxes": dets.map { $0.json() }]
+    let boxes: [[String: Any]] = dets.enumerated().map { i, d in
+      var b = d.json()
+      if i < tracks.count { b["track"] = tracks[i] }
+      return b
+    }
+    let line: [String: Any] = ["t": (t * 1000).rounded() / 1000, "boxes": boxes]
     logQueue.async { [weak self] in
       guard let self, let handle = self.log,
             var data = try? JSONSerialization.data(withJSONObject: line) else { return }
@@ -116,18 +137,110 @@ final class RideRecorder {
     }
   }
 
-  /// Main thread (from the app's location watcher). `unixMs` is the fix's own timestamp.
-  func logLocation(lat: Double, lon: Double, accuracy: Double?, speed: Double?, unixMs: Double) {
+  /// Main thread (from `RideLocation`). Fixes that arrive before the first video frame have no `t` yet.
+  func logLocation(_ f: RideLocation.Fix) {
     lock.lock()
     let first = firstFrameUnix
+    fixes.append(f)
     lock.unlock()
-    var line: [String: Any] = ["unix_ms": unixMs, "lat": lat, "lon": lon]
-    if let first { line["t"] = ((unixMs / 1000 - first) * 1000).rounded() / 1000 }
-    if let accuracy { line["accuracy_m"] = accuracy }
-    if let speed, speed >= 0 { line["speed_mps"] = speed }
+    var line: [String: Any] = ["unix_ms": (f.unix * 1000).rounded(), "lat": f.lat, "lon": f.lon]
+    if let first { line["t"] = ((f.unix - first) * 1000).rounded() / 1000 }
+    if let v = f.accuracy { line["accuracy_m"] = v }
+    if let v = f.speed { line["speed_mps"] = v }
+    if let v = f.speedAccuracy { line["speed_accuracy_mps"] = v }
+    if let v = f.course { line["course_deg"] = v }
+    if let v = f.courseAccuracy { line["course_accuracy_deg"] = v }
+    if let v = f.altitude { line["altitude_m"] = v }
+    if let v = f.trueHeading { line["true_heading_deg"] = v }
+    if let v = f.magneticHeading { line["magnetic_heading_deg"] = v }
+    if let v = f.headingAccuracy { line["heading_accuracy_deg"] = v }
     logQueue.async { [weak self] in
       guard let self, let handle = self.gps,
             var data = try? JSONSerialization.data(withJSONObject: line) else { return }
+      data.append(0x0A)
+      handle.write(data)
+    }
+  }
+
+  /// Where the phone was `t` seconds into the video: straight-line interpolation between the GPS fixes
+  /// either side, or the nearest fix if it is at most 2 s away. This is the phone's position; the pothole
+  /// itself is a few metres ahead (the camera offset is added later, once the mount is calibrated).
+  func position(at t: Double) -> [String: Any] {
+    lock.lock()
+    let first = firstFrameUnix
+    let all = fixes
+    lock.unlock()
+    guard let first, !all.isEmpty else { return ["gps_method": "none"] }
+    let u = first + t
+    var before: RideLocation.Fix?
+    var after: RideLocation.Fix?
+    for f in all {
+      if f.unix <= u, before == nil || f.unix > before!.unix { before = f }
+      if f.unix >= u, after == nil || f.unix < after!.unix { after = f }
+    }
+    var out: [String: Any] = [:]
+    let near: RideLocation.Fix
+    if let a = before, let b = after, b.unix - a.unix <= 5 {
+      let k = b.unix > a.unix ? (u - a.unix) / (b.unix - a.unix) : 0
+      out["lat"] = a.lat + k * (b.lat - a.lat)
+      out["lon"] = a.lon + k * (b.lon - a.lon)
+      out["gps_method"] = "interpolated"
+      out["gps_gap_s"] = ((b.unix - a.unix) * 100).rounded() / 100
+      near = k < 0.5 ? a : b
+    } else {
+      let candidates = [before, after].compactMap { $0 }
+      guard let n = candidates.min(by: { abs($0.unix - u) < abs($1.unix - u) }), abs(n.unix - u) <= 2 else {
+        return ["gps_method": "none"]
+      }
+      out["lat"] = n.lat
+      out["lon"] = n.lon
+      out["gps_method"] = "nearest"
+      out["gps_gap_s"] = (abs(n.unix - u) * 100).rounded() / 100
+      near = n
+    }
+    if let v = near.accuracy { out["gps_accuracy_m"] = v }
+    if let v = near.speed { out["speed_mps"] = v }
+    if let v = near.course { out["course_deg"] = v }
+    if let v = near.courseAccuracy { out["course_accuracy_deg"] = v }
+    out["position_of"] = "phone"
+    return out
+  }
+
+  /// Inference queue. One finished pothole: its record goes to potholes.jsonl and its photo (if any) to
+  /// potholes/<id>.jpg. JPEG encoding happens on the log queue, off the inference queue.
+  /// The stabiliser's times are frame timestamps (seconds on the camera clock); here they become seconds
+  /// from the start of the video, like `t` in detections.jsonl.
+  func logPothole(_ p: LabelStabiliser.Finished, photo: CGImage?) {
+    lock.lock()
+    let s0 = startPTS.isValid ? CMTimeGetSeconds(startPTS) : nil
+    lock.unlock()
+    guard let s0 else { return }
+    func rel(_ x: Double) -> Double { ((x - s0) * 1000).rounded() / 1000 }
+    let tBest = p.bestT - s0
+    var line: [String: Any] = [
+      "id": p.id,
+      "class": Detector.className(p.label),
+      "t_first": rel(p.firstT),
+      "t_last": rel(p.lastT),
+      "t_best": rel(p.bestT),
+      "frames_seen": p.hits,
+      "conf_best": (Double(p.bestConf) * 1000).rounded() / 1000,
+      "view_clear": p.viewClear,
+      "box": [
+        "x1": Double(p.bestRect.minX), "y1": Double(p.bestRect.minY),
+        "x2": Double(p.bestRect.maxX), "y2": Double(p.bestRect.maxY),
+      ],
+    ]
+    for (k, v) in position(at: tBest) { line[k] = v }
+    let name = "potholes/\(p.id).jpg"
+    if photo != nil { line["photo"] = name }
+    let url = folder.appendingPathComponent(name)
+    logQueue.async { [weak self] in
+      guard let self, let handle = self.potholeLog else { return }
+      if let photo, let jpg = UIImage(cgImage: photo).jpegData(compressionQuality: 0.8) {
+        try? jpg.write(to: url)
+      }
+      guard var data = try? JSONSerialization.data(withJSONObject: line) else { return }
       data.append(0x0A)
       handle.write(data)
     }
@@ -144,6 +257,8 @@ final class RideRecorder {
       log = nil
       try? gps?.close()
       gps = nil
+      try? potholeLog?.close()
+      potholeLog = nil
       if let first {
         meta["first_frame_unix"] = first
         try? writeMeta()
