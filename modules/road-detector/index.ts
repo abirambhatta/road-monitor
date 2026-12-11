@@ -19,6 +19,8 @@ export type DetectorStatus = {
   cameraFps?: number;
   /** "checked-frames": the screen shows the frames the model checked, with their boxes; "live-preview": fallback. */
   display?: string;
+  /** How late the picture on screen is behind the camera, in ms (smoothed). */
+  lagMs?: number;
   recording: boolean;
   /** Video stabilisation really in use: off, standard, cinematic, cinematicExtended, cinematicExtendedEnhanced. */
   stabilization?: string;
@@ -56,7 +58,8 @@ export type RoadDetectorViewProps = ViewProps & {
   /** Vehicle and calibration in use (JSON text); saved into ride.json as "setup" when a ride starts. */
   rideInfo?: string;
   onStatus?: (event: NativeSyntheticEvent<DetectorStatus>) => void;
-  onExportProgress?: (event: NativeSyntheticEvent<{ progress: number }>) => void;
+  /** `waiting`: the boxed video was interrupted (app left the screen) and restarts when the app is back. */
+  onExportProgress?: (event: NativeSyntheticEvent<{ progress: number; waiting?: boolean }>) => void;
   onRecordingFinished?: (event: NativeSyntheticEvent<RecordingFinished>) => void;
 };
 
@@ -66,6 +69,31 @@ export type RoadDetectorHandle = {
   startRecording(): Promise<string>;
   /** Stops; resolves once the clean video is saved. The boxed copy follows via onRecordingFinished. */
   stopRecording(): Promise<RecordingStopped>;
+  /** A4 check: averages gravity for 1 s, then saves one camera frame as a photo. Not while recording. */
+  takeSnapshot(): Promise<Snapshot>;
+};
+
+/** One camera frame saved for the A4 check, with what is needed to measure on it. */
+export type Snapshot = {
+  /** JPEG, turned upright when the phone was upside down (`flipped`). */
+  path: string;
+  /** Camera frame size in pixels (landscape, as the sensor gives it). */
+  width: number;
+  height: number;
+  flipped: boolean;
+  /** Gravity in the phone's own axes (g), averaged over 1 s before the photo. */
+  gravity: [number, number, number];
+  samples: number;
+  /** How much the tilt moved during that second (degrees); large = the phone or vehicle moved. */
+  spreadDeg: number;
+  holding: string;
+  /** Horizontal field of view of the camera format, before any stabilisation crop. */
+  fovDeg: number;
+  lens: string;
+  stabilization: string;
+  takenAt: string;
+  /** The frame's own camera matrix (pixels), when the camera gives it. */
+  intrinsics?: { fx: number; fy: number; cx: number; cy: number };
 };
 
 /** A saved ride, as listed by the native module (newest first). */
@@ -82,7 +110,13 @@ export type RideSummary = {
   vehicleName?: string;
   /** False for rides recorded before pothole records existed (9 Dec 2026). */
   hasPotholeRecords: boolean;
+  /** The recording itself (clean.mov) is there. */
+  hasCleanVideo?: boolean;
+  /** The copy with boxes drawn in (boxed.mp4) is there; missing if making it failed or was interrupted. */
+  hasBoxedVideo?: boolean;
 };
+
+export type BoxedVideoResult = { boxedVideo: string; savedToPhotos: boolean; photosError?: string };
 
 /** One pothole record from potholes.jsonl. Position is the phone's (no camera offset yet). */
 export type PotholeRecord = {
@@ -125,6 +159,11 @@ type NativeModuleShape = {
   loadSettings(): Promise<string | null>;
   saveSettings(json: string): Promise<void>;
   readTilt(seconds: number): Promise<TiltReading>;
+  makeBoxedVideo(folder: string): Promise<BoxedVideoResult>;
+  addListener(
+    event: 'onBoxedVideoProgress',
+    listener: (e: { folder: string; progress: number }) => void,
+  ): { remove(): void };
 };
 
 /** Camera tilt from the motion sensors, averaged while the phone sits still in its mount. */
@@ -180,4 +219,14 @@ export async function saveSettings(json: string): Promise<void> {
 /** Null in builds without the native module. */
 export async function readTilt(seconds: number): Promise<TiltReading | null> {
   return nativeModule ? nativeModule.readTilt(seconds) : null;
+}
+
+/** Makes (again) a ride's video with the boxes drawn in, and adds it to Photos. Keep the app on screen meanwhile. */
+export async function makeBoxedVideo(folder: string): Promise<BoxedVideoResult | null> {
+  return nativeModule ? nativeModule.makeBoxedVideo(folder) : null;
+}
+
+/** Progress (0-1) of makeBoxedVideo. */
+export function addBoxedVideoProgressListener(listener: (e: { folder: string; progress: number }) => void) {
+  return nativeModule?.addListener('onBoxedVideoProgress', listener) ?? { remove() {} };
 }

@@ -18,15 +18,51 @@ enum BoxedVideoExporter {
   ]
 
   static func export(ride: RideRecorder, progress: @escaping (Double) -> Void, done: @escaping (URL?, Error?) -> Void) {
+    export(folder: ride.folder, upsideDown: ride.upsideDown, progress: progress, done: done)
+  }
+
+  /// Folders whose boxed video is being made right now (one run per folder). Guarded by `runningLock`.
+  private static var running = Set<String>()
+  private static let runningLock = NSLock()
+
+  /// Makes `boxed.mp4` for a ride folder (clean.mov + detections.jsonl). It is written as `boxed.partial.mp4`
+  /// and renamed only when complete, so a failed or interrupted run never leaves a broken boxed.mp4 behind;
+  /// clean.mov and the logs are only read. iOS stops video encoding when the app leaves the screen
+  /// ("Operation Interrupted"), so callers retry when the app is back.
+  static func export(folder: URL, upsideDown: Bool, progress: @escaping (Double) -> Void,
+                     done: @escaping (URL?, Error?) -> Void) {
+    runningLock.lock()
+    let busy = running.contains(folder.path)
+    if !busy { running.insert(folder.path) }
+    runningLock.unlock()
+    if busy {
+      done(nil, NSError(domain: "RoadDetector", code: 15,
+                        userInfo: [NSLocalizedDescriptionKey: "The boxed video for this ride is already being made"]))
+      return
+    }
     DispatchQueue.global(qos: .utility).async {
+      let fm = FileManager.default
+      let out = folder.appendingPathComponent("boxed.mp4")
+      let partial = folder.appendingPathComponent("boxed.partial.mp4")
+      defer { runningLock.lock(); running.remove(folder.path); runningLock.unlock() }
       do {
-        let out = ride.folder.appendingPathComponent("boxed.mp4")
-        try render(clean: ride.videoURL, log: ride.logURL, output: out, upsideDown: ride.upsideDown, progress: progress)
+        try render(clean: folder.appendingPathComponent("clean.mov"), log: folder.appendingPathComponent("detections.jsonl"),
+                   output: partial, upsideDown: upsideDown, progress: progress)
+        try? fm.removeItem(at: out)
+        try fm.moveItem(at: partial, to: out)
         done(out, nil)
       } catch {
+        try? fm.removeItem(at: partial)
         done(nil, error)
       }
     }
+  }
+
+  /// True for the error iOS gives when video encoding is stopped because the app left the screen.
+  static func wasInterrupted(_ error: Error?) -> Bool {
+    guard let e = error as NSError? else { return false }
+    if e.domain == AVFoundationErrorDomain && e.code == AVError.Code.operationInterrupted.rawValue { return true }
+    return wasInterrupted(e.userInfo[NSUnderlyingErrorKey] as? Error)
   }
 
   private static func loadLog(_ url: URL) -> [Frame] {

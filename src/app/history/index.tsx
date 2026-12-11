@@ -1,9 +1,16 @@
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { deleteRide, type PotholeRecord, type RideSummary } from '../../../modules/road-detector';
+import {
+  addBoxedVideoProgressListener,
+  deleteRide,
+  makeBoxedVideo,
+  type PotholeRecord,
+  type RideSummary,
+} from '../../../modules/road-detector';
 import { DayPicker } from '../../components/DayPicker';
 import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { rankPotholes } from '../../domain/priority';
@@ -24,6 +31,24 @@ export default function HistoryScreen() {
   const { rides, days, day, setDay, dayRides, counts, error, reload } = useRideDays();
   const { details } = useRideDetails(dayRides);
   const [view, setView] = useState<'rides' | 'priority'>('rides');
+  /** "Make boxed video" running for one ride (progress 0-1). */
+  const [making, setMaking] = useState<{ folder: string; progress: number } | null>(null);
+
+  useEffect(() => {
+    const sub = addBoxedVideoProgressListener((e) => setMaking((m) => (m && m.folder === e.folder ? { ...m, progress: e.progress } : m)));
+    return () => sub.remove();
+  }, []);
+  // iOS stops video encoding when the screen locks, so keep it on while the video is made.
+  useEffect(() => {
+    if (making) activateKeepAwakeAsync('history-boxed-video');
+    else deactivateKeepAwake('history-boxed-video');
+  }, [making]);
+  useEffect(
+    () => () => {
+      void deactivateKeepAwake('history-boxed-video');
+    },
+    [],
+  );
   const ranked = useMemo(
     () =>
       view === 'priority' && details
@@ -46,6 +71,21 @@ export default function HistoryScreen() {
 
   const potholes = dayRides.reduce((n, r) => n + r.potholes, 0);
   const metres = dayRides.reduce((n, r) => n + r.distanceM, 0);
+
+  const remake = (r: RideSummary) => {
+    if (making) return;
+    setMaking({ folder: r.folder, progress: 0 });
+    makeBoxedVideo(r.folder)
+      .then((res) => {
+        Alert.alert(
+          'Video with boxes made',
+          res?.savedToPhotos ? 'Saved to Photos and in Files › Road Monitor.' : 'Saved in Files › Road Monitor.',
+        );
+        reload();
+      })
+      .catch((e: Error) => Alert.alert('Not made', e.message))
+      .finally(() => setMaking(null));
+  };
 
   const confirmDelete = (r: RideSummary) =>
     Alert.alert(
@@ -152,6 +192,19 @@ export default function HistoryScreen() {
               detail={r.gpsFixes === 0 ? 'No GPS was recorded on this ride' : undefined}
               onPress={() => router.navigate({ pathname: '/map', params: { folder: r.folder, n: String(Date.now()) } })}
             />
+            {r.hasCleanVideo && !r.hasBoxedVideo ? (
+              <Row
+                icon="film"
+                iconTint={color.accent}
+                label={making?.folder === r.folder ? `Making the video with boxes… ${Math.round(making.progress * 100)}%` : 'Make video with boxes'}
+                detail={
+                  making?.folder === r.folder
+                    ? 'Keep the app open until it finishes'
+                    : 'Not made yet (it was interrupted or failed). The recording itself is safe.'
+                }
+                onPress={making ? undefined : () => remake(r)}
+              />
+            ) : null}
             <Row icon="trash" iconTint={color.danger} label="Delete ride" onPress={() => confirmDelete(r)} />
           </Group>
         );

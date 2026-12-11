@@ -1,0 +1,234 @@
+import * as Haptics from 'expo-haptics';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useMemo, useState } from 'react';
+import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+
+import type { Snapshot } from '../../../modules/road-detector';
+import { Group, Row, ui, useContentStyle } from '../../components/ui';
+import { A4_LONG_CM, A4_SHORT_CM, fitA4, measureA4, type Point } from '../../domain/a4';
+import { activeVehicle, updateVehicle, useSetup } from '../../state/setup';
+import { color, radius, space, type } from '../../theme';
+
+const pct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
+
+/** A4 sheet check, step 2: mark the sheet's 4 corners on the photo; the app measures it with the calibration. */
+export default function A4Check() {
+  const { snap: raw } = useLocalSearchParams<{ snap?: string }>();
+  const snap = useMemo<Snapshot | null>(() => {
+    try {
+      return raw ? (JSON.parse(raw) as Snapshot) : null;
+    } catch {
+      return null;
+    }
+  }, [raw]);
+  const content = useContentStyle();
+  const { width: screenW } = useWindowDimensions();
+  const setup = useSetup();
+  const vehicle = activeVehicle(setup);
+  /** Corners as fractions of the photo shown (0-1). */
+  const [corners, setCorners] = useState<Point[]>([]);
+  const [zoomed, setZoomed] = useState(false);
+
+  if (!snap) {
+    return (
+      <View style={[ui.screen, styles.center]}>
+        <Text style={ui.body}>No photo. Start the A4 check from Vehicles.</Text>
+      </View>
+    );
+  }
+
+  const shownW = screenW - space.lg * 2;
+  const shownH = (shownW * snap.height) / snap.width;
+  // Photo fraction → camera frame pixel (the photo is turned upright when the phone was upside down).
+  const toFrame = (p: Point): Point =>
+    snap.flipped ? { x: (1 - p.x) * snap.width, y: (1 - p.y) * snap.height } : { x: p.x * snap.width, y: p.y * snap.height };
+
+  const onTap = (x: number, y: number) => {
+    const p = { x: Math.min(1, Math.max(0, x / shownW)), y: Math.min(1, Math.max(0, y / shownH)) };
+    Haptics.selectionAsync();
+    setCorners((c) => {
+      if (c.length < 4) return [...c, p];
+      // All 4 placed: a tap moves the nearest corner (fine adjustment, zoomed in).
+      let k = 0;
+      c.forEach((q, i) => {
+        if (Math.hypot(q.x - p.x, q.y - p.y) < Math.hypot(c[k].x - p.x, c[k].y - p.y)) k = i;
+      });
+      return c.map((q, i) => (i === k ? p : q));
+    });
+  };
+
+  const height = vehicle?.heightCm ?? null;
+  const input =
+    height != null
+      ? {
+          width: snap.width,
+          height: snap.height,
+          gravity: snap.gravity,
+          fovDeg: snap.fovDeg,
+          intrinsics: snap.intrinsics,
+          heightCm: height,
+        }
+      : null;
+  const frameCorners = corners.map(toFrame);
+  const result = input && corners.length === 4 ? measureA4(frameCorners, input) : null;
+  const fit = input && corners.length === 4 ? fitA4(frameCorners, input) : null;
+
+  const problems: string[] = [];
+  if (snap.holding === 'portrait') problems.push('The phone was upright. Mount it sideways (landscape) as when riding.');
+  if (snap.spreadDeg > 2) problems.push(`The phone moved while the photo was taken (${snap.spreadDeg}°). Retake it with the vehicle still.`);
+  if (height == null) problems.push('Set the camera height in Vehicles first: the measurement needs it.');
+  if (corners.length === 4 && input && !result) problems.push('A corner is above the horizon. Check the corners.');
+
+  const save = (useFit: boolean) => {
+    if (!vehicle || !result || height == null) return;
+    updateVehicle(vehicle.id, {
+      ...(useFit && fit ? { heightCm: Math.round(fit.heightCm * 10) / 10 } : {}),
+      a4: {
+        at: snap.takenAt,
+        photo: snap.path,
+        heightUsedCm: height,
+        longCm: result.longCm,
+        shortCm: result.shortCm,
+        longErrPct: result.longErrPct,
+        shortErrPct: result.shortErrPct,
+        distanceM: result.distanceM,
+        tapSpreadPct: result.tapSpreadPct,
+        focalSource: result.focalSource,
+        stabilization: snap.stabilization,
+        fitTiltOffsetDeg: fit ? fit.tiltOffsetDeg : null,
+        fitHeightCm: fit ? fit.heightCm : null,
+      },
+    });
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    router.back();
+  };
+
+  return (
+    <ScrollView style={ui.screen} contentContainerStyle={content} contentInsetAdjustmentBehavior="automatic">
+      <Text style={[ui.body, styles.help]}>
+        {corners.length < 4
+          ? `Tap corner ${corners.length + 1} of 4 of the sheet. Pinch to zoom for accuracy.`
+          : 'All 4 corners set. Zoom in and tap near a corner to move it exactly onto the paper’s corner.'}
+      </Text>
+
+      <ScrollView
+        style={[styles.photoBox, { width: shownW, height: shownH }]}
+        maximumZoomScale={8}
+        minimumZoomScale={1}
+        bouncesZoom
+        centerContent
+        onScroll={(e) => setZoomed((e.nativeEvent.zoomScale ?? 1) > 1.05)}
+        scrollEventThrottle={64}
+      >
+        <Pressable onPress={(e) => onTap(e.nativeEvent.locationX, e.nativeEvent.locationY)}>
+          <Image source={{ uri: `file://${snap.path}` }} style={{ width: shownW, height: shownH }} />
+          {corners.map((p, i) => (
+            <View
+              key={i}
+              pointerEvents="none"
+              style={[styles.dot, { left: p.x * shownW - DOT / 2, top: p.y * shownH - DOT / 2 }]}
+            >
+              <Text style={styles.dotText}>{i + 1}</Text>
+            </View>
+          ))}
+        </Pressable>
+      </ScrollView>
+      <View style={styles.tools}>
+        <Pressable style={styles.tool} onPress={() => setCorners((c) => c.slice(0, -1))} disabled={!corners.length}>
+          <Text style={[styles.toolText, !corners.length && { color: color.textFaint }]}>Undo</Text>
+        </Pressable>
+        <Pressable style={styles.tool} onPress={() => setCorners([])} disabled={!corners.length}>
+          <Text style={[styles.toolText, !corners.length && { color: color.textFaint }]}>Clear</Text>
+        </Pressable>
+        <Text style={styles.zoomNote}>{zoomed ? 'Zoomed' : ''}</Text>
+      </View>
+
+      {problems.length ? (
+        <Group title="Check">
+          {problems.map((t) => (
+            <Row key={t} icon="exclamationmark.triangle" iconTint={color.danger} label={t} />
+          ))}
+        </Group>
+      ) : null}
+
+      {result ? (
+        <>
+          <Group
+            title="Measured with the current calibration"
+            footer={`Camera height ${height} cm (tape), tilt from the motion sensors at the photo, focal length from the ${result.focalSource}. Corner placement alone moves the size by about ±${result.tapSpreadPct.toFixed(1)}%.`}
+          >
+            <Row label="Long side" detail={`True ${A4_LONG_CM} cm`} value={`${result.longCm.toFixed(1)} cm · ${pct(result.longErrPct)}`} />
+            <Row label="Short side" detail={`True ${A4_SHORT_CM} cm`} value={`${result.shortCm.toFixed(1)} cm · ${pct(result.shortErrPct)}`} />
+            <Row label="Distance to the sheet" value={`${result.distanceM.toFixed(2)} m`} />
+          </Group>
+          <Group
+            title="Fitted from the sheet"
+            footer={
+              fit
+                ? 'The tilt change and height that give the sheet its true shape and size. One photo is rough (in tests with simulated photos: about ±0.8° and ±4 cm at 2 m); repeat the check and compare before using it.'
+                : 'No fit: turn the sheet so its long side points along the road (straight ahead), not at an angle.'
+            }
+          >
+            <Row
+              label="Tilt correction"
+              value={fit ? `${fit.tiltOffsetDeg >= 0 ? '+' : ''}${fit.tiltOffsetDeg.toFixed(1)}°` : '—'}
+            />
+            <Row label="Camera height" value={fit ? `${fit.heightCm.toFixed(1)} cm` : '—'} />
+          </Group>
+          <Pressable style={styles.button} onPress={() => save(false)}>
+            <Text style={styles.buttonText}>Save result</Text>
+          </Pressable>
+          {fit ? (
+            <Pressable
+              style={[styles.button, styles.buttonQuiet]}
+              onPress={() =>
+                Alert.alert(
+                  'Use the fitted height?',
+                  `Replaces the tape-measured ${height} cm with ${fit.heightCm.toFixed(1)} cm. The result is saved too.`,
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Use it', onPress: () => save(true) },
+                  ],
+                )
+              }
+            >
+              <Text style={[styles.buttonText, { color: color.accent }]}>Save and use the fitted height</Text>
+            </Pressable>
+          ) : null}
+        </>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+const DOT = 18;
+
+const styles = StyleSheet.create({
+  center: { alignItems: 'center', justifyContent: 'center', padding: space.xl },
+  help: { color: color.textMuted },
+  photoBox: { alignSelf: 'center', borderRadius: radius.md, backgroundColor: '#000' },
+  dot: {
+    position: 'absolute',
+    width: DOT,
+    height: DOT,
+    borderRadius: DOT / 2,
+    borderWidth: 1.5,
+    borderColor: '#FFD60A',
+    backgroundColor: 'rgba(0,0,0,0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dotText: { fontSize: 10, fontWeight: '700', color: '#FFD60A' },
+  tools: { flexDirection: 'row', gap: space.lg, alignItems: 'center' },
+  tool: { paddingVertical: space.sm },
+  toolText: { ...type.body, color: color.accent },
+  zoomNote: { ...type.footnote, color: color.textFaint, marginLeft: 'auto' },
+  button: {
+    backgroundColor: color.accent,
+    borderRadius: radius.md,
+    paddingVertical: space.md,
+    alignItems: 'center',
+  },
+  buttonQuiet: { backgroundColor: 'transparent', borderWidth: 1, borderColor: color.accent },
+  buttonText: { ...type.headline, color: color.accentInk },
+});

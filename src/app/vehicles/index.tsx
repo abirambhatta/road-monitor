@@ -1,4 +1,5 @@
 import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import { ActionSheetIOS, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -216,13 +217,31 @@ export default function VehiclesScreen() {
 
           <TiltPanel state={tilt} onStart={() => startTilt(active)} />
 
-          <Group title="Next">
+          <Group
+            title="3. A4 sheet check"
+            footer="Checks the calibration on a real object. Lay an A4 sheet flat on the road 1.5–3 m ahead, long side pointing straight ahead. The camera opens; take the photo with the phone in its mount, then tap the sheet's corners."
+          >
             <Row
               icon="doc.viewfinder"
-              iconTint={color.textFaint}
-              label="A4 sheet check"
-              detail="Lay an A4 sheet on the road in view; the camera checks height and tilt from it. Later version."
+              iconTint="#BF5AF2"
+              label={active.a4 ? 'Check again' : 'Start the check'}
+              detail={
+                active.heightCm == null
+                  ? 'Set the camera height first'
+                  : active.a4
+                    ? `Last ${new Date(active.a4.at).toLocaleDateString()}: ${active.a4.longCm.toFixed(1)} × ${active.a4.shortCm.toFixed(1)} cm (true 29.7 × 21.0)`
+                    : 'Needs the camera height'
+              }
+              onPress={active.heightCm == null ? () => askHeight(active) : () => router.navigate('/?a4=1')}
             />
+            {active.a4 && active.a4.fitHeightCm != null ? (
+              <Row
+                icon="slider.horizontal.3"
+                iconTint="#BF5AF2"
+                label="Fitted from the sheet"
+                value={`${active.a4.fitHeightCm.toFixed(1)} cm · tilt ${(active.a4.fitTiltOffsetDeg ?? 0) >= 0 ? '+' : ''}${(active.a4.fitTiltOffsetDeg ?? 0).toFixed(1)}°`}
+              />
+            ) : null}
           </Group>
         </>
       ) : (

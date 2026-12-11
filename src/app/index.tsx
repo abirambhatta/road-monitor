@@ -2,7 +2,7 @@ import { CameraView, useCameraPermissions, type LensInfo } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as Location from 'expo-location';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Accelerometer } from 'expo-sensors';
 import { SymbolView } from 'expo-symbols';
 import type { SFSymbol } from 'sf-symbols-typescript';
@@ -33,6 +33,8 @@ type GpsState =
   | { kind: 'fix'; point: GeoPoint; speedKmh: number | null };
 
 const KEEP_AWAKE_TAG = 'inspection';
+/** Keeps the screen on while the boxed video is made: iOS stops video encoding when the screen locks. */
+const KEEP_AWAKE_SAVING = 'boxed-video';
 /** Room left for the portrait tab bar (it floats over the bottom edge). */
 const TAB_BAR_ALLOWANCE = 64;
 /** Width of the record button column on the right of the stage. */
@@ -99,7 +101,9 @@ export default function InspectScreen() {
   const [focusLocked, setFocusLocked] = useState(false);
   const focusBeforeStart = useRef(false);
   // Strong stabilisation (the strongest mode the camera offers) for a shaking mount; standard is the light one.
-  const [strongSteady, setStrongSteady] = useState(true);
+  // Standard by default: strong (cinematic) stabilisation delays the frames the model and the screen get by
+  // seconds (measured 2-3 s on the phone, v0.11).
+  const [strongSteady, setStrongSteady] = useState(false);
   // Camera frame rate: 60 fps halves motion blur at riding speed; 30 fps keeps recordings small.
   const [frameRate, setFrameRate] = useState<30 | 60>(30);
   // On-device detector (native module). Null fields until the first status arrives.
@@ -107,7 +111,40 @@ export default function InspectScreen() {
   const [status, setStatus] = useState<DetectorStatus | null>(null);
   /** After Stop: the boxed copy of the ride is being made (0–1), then a short result line. */
   const [saving, setSaving] = useState<number | null>(null);
+  /** The boxed video was interrupted (app left the screen) and restarts when the app is back. */
+  const [savingWaiting, setSavingWaiting] = useState(false);
   const [savedNote, setSavedNote] = useState<string | null>(null);
+  // A4 sheet check, opened from Vehicles (/?a4=1): take one photo with the ride camera.
+  const params = useLocalSearchParams<{ a4?: string }>();
+  const a4Mode = params.a4 === '1' && RoadDetectorView != null;
+  const [a4Busy, setA4Busy] = useState(false);
+  const [a4Error, setA4Error] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (saving != null) activateKeepAwakeAsync(KEEP_AWAKE_SAVING);
+    else deactivateKeepAwake(KEEP_AWAKE_SAVING);
+  }, [saving]);
+  useEffect(
+    () => () => {
+      void deactivateKeepAwake(KEEP_AWAKE_SAVING);
+    },
+    [],
+  );
+
+  const takeA4Photo = () => {
+    if (a4Busy) return;
+    setA4Busy(true);
+    setA4Error(null);
+    detector.current
+      ?.takeSnapshot()
+      .then((snap) => {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        router.setParams({ a4: undefined });
+        router.push({ pathname: '/vehicles/a4', params: { snap: JSON.stringify(snap) } });
+      })
+      .catch((e: Error) => setA4Error(e.message))
+      .finally(() => setA4Busy(false));
+  };
 
   const side = useLandscapeSide(focused);
   const setup = useSetup();
@@ -222,7 +259,8 @@ export default function InspectScreen() {
 
   const onRecordingFinished = (r: RecordingFinished) => {
     setSaving(null);
-    if (r.error) setSavedNote(`Video with boxes failed: ${r.error}`);
+    setSavingWaiting(false);
+    if (r.error) setSavedNote(`Boxed video not made (${r.error}). The recording is safe: make it in History.`);
     else if (r.savedToPhotos) setSavedNote(`Saved to Photos · ${r.potholes ?? 0} pothole(s) counted`);
     else setSavedNote(`Saved in Files › Road Monitor${r.photosError ? ` (${r.photosError})` : ''}`);
   };
@@ -234,7 +272,7 @@ export default function InspectScreen() {
       : !status.modelLoaded
         ? { text: status.modelError ?? 'No model', dot: color.danger }
         : {
-            text: `Model ${status.fps.toFixed(0)}/s · ${status.inferenceMs.toFixed(0)} ms${status.cameraFps ? ` · cam ${Math.round(status.cameraFps)}` : ''}${status.display === 'live-preview' ? ' · live view' : ''}${status.thermal === 'serious' || status.thermal === 'critical' ? ' · hot' : ''}`,
+            text: `Model ${status.fps.toFixed(0)}/s · ${status.inferenceMs.toFixed(0)} ms${status.cameraFps ? ` · cam ${Math.round(status.cameraFps)}` : ''}${status.lagMs ? ` · lag ${Math.round(status.lagMs)} ms` : ''}${status.display === 'live-preview' ? ' · live view' : ''}${status.thermal === 'serious' || status.thermal === 'critical' ? ' · hot' : ''}`,
             dot: status.thermal === 'serious' || status.thermal === 'critical' ? color.accent : color.ok,
           };
 
@@ -311,7 +349,10 @@ export default function InspectScreen() {
           upsideDown={side === -90}
           confidence={0.25}
           onStatus={(e) => setStatus(e.nativeEvent)}
-          onExportProgress={(e) => setSaving(e.nativeEvent.progress)}
+          onExportProgress={(e) => {
+            setSaving(e.nativeEvent.progress);
+            setSavingWaiting(e.nativeEvent.waiting === true);
+          }}
           onRecordingFinished={(e) => onRecordingFinished(e.nativeEvent)}
         />
       ) : focused ? (
@@ -468,13 +509,43 @@ export default function InspectScreen() {
                   />
                   <Text style={styles.hintText}>
                     {saving != null
-                      ? `Saving the video with boxes… ${Math.round(saving * 100)}%`
+                      ? savingWaiting
+                        ? 'Video with boxes paused: it starts again now the app is open'
+                        : `Keep the app open: saving the video with boxes… ${Math.round(saving * 100)}%`
                       : (savedNote ??
                         `Mount in landscape · road in the frame${status?.modelLoaded ? '' : ' · preview only, no model'}`)}
                   </Text>
                 </Glass>
               </View>
             )}
+
+            {a4Mode && !inspecting ? (
+              <View style={[styles.anchor, { left, top }]}>
+                <Glass style={styles.a4Card}>
+                  <Text style={styles.a4Title}>A4 sheet check</Text>
+                  <Text style={styles.hintText}>
+                    Lay an A4 sheet flat on the road 1.5–3 m ahead, fully in view. Phone in its mount as when riding,
+                    vehicle still. The photo is taken after 1 s of keeping still.
+                  </Text>
+                  {a4Error ? <Text style={[styles.hintText, { color: color.danger }]}>{a4Error}</Text> : null}
+                  <View style={styles.a4Buttons}>
+                    <GlassButton onPress={takeA4Photo} style={styles.a4Button} accessibilityLabel="Take the A4 photo">
+                      <Text style={[styles.lensText, styles.lensTextActive]}>{a4Busy ? 'Hold still…' : 'Take photo'}</Text>
+                    </GlassButton>
+                    <GlassButton
+                      onPress={() => {
+                        router.setParams({ a4: undefined });
+                        setA4Error(null);
+                      }}
+                      style={styles.a4Button}
+                      accessibilityLabel="Cancel the A4 check"
+                    >
+                      <Text style={styles.lensText}>Cancel</Text>
+                    </GlassButton>
+                  </View>
+                </Glass>
+              </View>
+            ) : null}
 
             {inspecting ? (
               <Text pointerEvents="none" style={[styles.tapHint, { right: right + RAIL_WIDTH + space.md, bottom: bottom + 44 }]}>
@@ -648,6 +719,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   hintText: { ...type.footnote, color: color.textMuted },
+  a4Card: { maxWidth: 360, padding: space.md, gap: space.sm, borderRadius: 16 },
+  a4Title: { ...type.headline, color: color.text },
+  a4Buttons: { flexDirection: 'row', gap: space.sm },
+  a4Button: { paddingHorizontal: space.lg, height: 40, justifyContent: 'center' },
   tapHint: {
     position: 'absolute',
     ...type.caption,

@@ -1,6 +1,8 @@
 import AVFoundation
 import CoreImage
 import ExpoModulesCore
+import ImageIO
+import simd
 import UIKit
 
 /// Camera preview + live detection + ride recording, as one native view.
@@ -33,6 +35,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private let frameLayer = AVSampleBufferDisplayLayer()
   private var showingFrames = false   // main thread: frameLayer is in use (boxes are mapped onto it)
   private var shownSize = CGSize(width: 1920, height: 1080)   // main thread: size of the frame on screen
+  /// How late the picture on screen is: time now minus the frame's capture time, smoothed (ms). Main thread.
+  private var lagMs = 0.0
   private let overlay = CALayer()
 
   private static var sharedDetector: Detector?
@@ -57,11 +61,13 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private var upsideDownValue = false
   private var recordingUpsideDown = false
   private var skipToggle = false
+  /// Set by takeSnapshot: called with the next camera frame (captureQueue). Guarded by `lock`.
+  private var snapshotWaiter: ((CMSampleBuffer, Bool) -> Void)?
 
   // Props
   private var active = true
   private var lensType = "AVCaptureDeviceTypeBuiltInWideAngleCamera"
-  private var strongStabilization = true   // strongest mode the camera format offers; false = standard
+  private var strongStabilization = false  // true = strongest mode the camera format offers (delays frames by seconds)
   private var stabilizationName = "off"     // the mode that is really active, for the status and ride.json
   private var focusLocked = false
   private var frameRateProp = 30        // main thread: the rate asked for (30 or 60)
@@ -170,9 +176,9 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     updateRunning()
   }
 
-  /// "strong" (default) = the strongest stabilisation the camera format offers; "standard" = the light one.
+  /// "standard" (default) = the light, low-delay one; "strong" = the strongest the camera format offers (delays frames by seconds).
   func setStabilization(_ value: String?) {
-    let strong = (value ?? "strong") != "standard"
+    let strong = value == "strong"
     guard strong != strongStabilization else { return }
     strongStabilization = strong
     if configured { sessionQueue.async { self.applyStabilization() } }
@@ -281,7 +287,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
 
   /// Stabilisation steadies the picture on a vibrating mount. "Strong" asks for the strongest mode the
   /// active camera format supports (iOS 18 enhanced extended cinematic, then extended cinematic, then
-  /// cinematic), otherwise standard. Stronger modes crop the picture more and delay it slightly.
+  /// cinematic), otherwise standard. Stronger modes crop the picture more and delay the frames by seconds (2-3 s seen on the phone in v0.11; up to 3 s per VisionCamera docs), so standard is the default.
   /// The same mode is applied to the preview, so the on-screen picture has the same crop as the frames
   /// the boxes come from. sessionQueue.
   private func applyStabilization() {
@@ -396,6 +402,11 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     let pb = CMSampleBufferGetImageBuffer(sampleBuffer)
     let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
     lock.lock()
+    if let w = snapshotWaiter {
+      snapshotWaiter = nil
+      let flip = upsideDownValue
+      DispatchQueue.global(qos: .userInitiated).async { w(sampleBuffer, flip) }
+    }
     let rec = recorder
     // When the phone is hot, check every other frame (half the camera rate).
     let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
@@ -503,6 +514,11 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
                            Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
     }
+    let host = CMClockGetHostTimeClock()
+    let captured = CMSyncConvertTime(CMSampleBufferGetPresentationTimeStamp(sb),
+                                     from: session.synchronizationClock ?? host, to: host)
+    let late = (CMTimeGetSeconds(CMClockGetTime(host)) - CMTimeGetSeconds(captured)) * 1000
+    if late.isFinite, late >= 0, late < 10_000 { lagMs = lagMs == 0 ? late : lagMs * 0.9 + late * 0.1 }
     if let fd = CMSampleBufferGetFormatDescription(sb) {
       let d = CMVideoFormatDescriptionGetDimensions(fd)
       shownSize = CGSize(width: Int(d.width), height: Int(d.height))
@@ -609,9 +625,91 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       "stabilization": stabilizationName,
       "cameraFps": cameraFps,
       "display": showingFrames ? "checked-frames" : "live-preview",
+      "lagMs": lagMs.rounded(),
     ]
     if let err = d?.loadError { payload["modelError"] = err }
     onStatus(payload)
+  }
+
+  // MARK: - A4 sheet check
+
+  /// For the A4 check: averages gravity for 1 s (phone in its mount, vehicle still), then saves the next camera
+  /// frame as a JPEG (turned upright if the phone is upside down) in Documents/Calibration. Resolves with the
+  /// photo path, frame size, gravity (device axes, g), lens field of view and, if the camera gives it, the
+  /// frame's intrinsic matrix. Main thread.
+  func takeSnapshot(_ promise: Promise) {
+    lock.lock(); let recording = recorder != nil; lock.unlock()
+    if recording { promise.reject("ERR_SNAPSHOT", "Stop the recording first"); return }
+    guard running else { promise.reject("ERR_SNAPSHOT", "The camera is not running"); return }
+    // Ask for the camera's intrinsic matrix with the frames, if this setup can give it.
+    sessionQueue.async {
+      if let c = self.videoOutput.connection(with: .video), c.isCameraIntrinsicMatrixDeliverySupported {
+        c.isCameraIntrinsicMatrixDeliveryEnabled = true
+      }
+    }
+    let m = RideMotion()
+    var sx = 0.0, sy = 0.0, sz = 0.0, n = 0
+    var minTilt = Double.infinity, maxTilt = -Double.infinity
+    let mlock = NSLock()
+    m.start(hz: 50) { smp in
+      let a = RideMotion.angles(gx: smp.gx, gy: smp.gy, gz: smp.gz)
+      mlock.lock()
+      sx += smp.gx; sy += smp.gy; sz += smp.gz; n += 1
+      minTilt = min(minTilt, a.tiltDown); maxTilt = max(maxTilt, a.tiltDown)
+      mlock.unlock()
+    }
+    let (fov, lens, stab) = (sessionQueue.sync { Double(videoInput?.device.activeFormat.videoFieldOfView ?? 0) },
+                             lensType, stabilizationName)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+      m.stop()
+      mlock.lock()
+      let count = n, g = count > 0 ? [sx / Double(count), sy / Double(count), sz / Double(count)] : [0, 0, 0]
+      let spread = count > 0 ? maxTilt - minTilt : 0
+      mlock.unlock()
+      guard count > 0 else { promise.reject("ERR_SNAPSHOT", "No motion sensor readings"); return }
+      let holding = RideMotion.angles(gx: g[0], gy: g[1], gz: g[2]).holding
+      self.lock.lock()
+      self.snapshotWaiter = { sb, flip in
+        self.sessionQueue.async {
+          if let c = self.videoOutput.connection(with: .video), c.isCameraIntrinsicMatrixDeliveryEnabled {
+            c.isCameraIntrinsicMatrixDeliveryEnabled = false
+          }
+        }
+        guard let pb = CMSampleBufferGetImageBuffer(sb) else {
+          promise.reject("ERR_SNAPSHOT", "No picture in the camera frame"); return
+        }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+        var img = CIImage(cvPixelBuffer: pb)
+        if flip { img = img.oriented(.down) }
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+          .appendingPathComponent("Calibration", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let url = dir.appendingPathComponent("a4-\(stamp).jpg")
+        do {
+          try RoadDetectorView.photoContext.writeJPEGRepresentation(
+            of: img, to: url, colorSpace: CGColorSpaceCreateDeviceRGB(),
+            options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92])
+        } catch {
+          promise.reject("ERR_SNAPSHOT", "Could not save the photo: \(error.localizedDescription)"); return
+        }
+        var info: [String: Any] = [
+          "path": url.path, "width": w, "height": h, "flipped": flip,
+          "gravity": g, "samples": count, "spreadDeg": (spread * 10).rounded() / 10, "holding": holding,
+          "fovDeg": (fov * 100).rounded() / 100, "lens": lens, "stabilization": stab,
+          "takenAt": ISO8601DateFormatter().string(from: Date()),
+        ]
+        if let data = CMGetAttachment(sb, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
+                                      attachmentModeOut: nil) as? Data,
+           data.count >= MemoryLayout<matrix_float3x3>.size {
+          let k = data.withUnsafeBytes { $0.loadUnaligned(as: matrix_float3x3.self) }
+          info["intrinsics"] = ["fx": Double(k.columns.0.x), "fy": Double(k.columns.1.y),
+                                "cx": Double(k.columns.2.x), "cy": Double(k.columns.2.y)]
+        }
+        promise.resolve(info)
+      }
+      self.lock.unlock()
+    }
   }
 
   // MARK: - Recording
@@ -704,27 +802,53 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
           "frames": rec.framesWritten,
           "potholes": potholes,
         ])
-        BoxedVideoExporter.export(ride: rec, progress: { p in
-          DispatchQueue.main.async { self.onExportProgress(["progress": p]) }
-        }, done: { url, error in
-          guard let url else {
-            DispatchQueue.main.async {
-              self.onRecordingFinished(["folder": rec.folder.path, "error": error?.localizedDescription ?? "Export failed"])
-            }
+        self.makeBoxedVideo(rec, potholes: potholes, attempt: 1)
+      }
+    }
+  }
+
+  /// Makes the boxed copy after a ride. If iOS interrupts it (the app left the screen), it starts again when the
+  /// app is back on screen, up to 3 tries; after that the ride keeps its clean video and History offers
+  /// "Make boxed video". Main thread.
+  private func makeBoxedVideo(_ rec: RideRecorder, potholes: Int, attempt: Int) {
+    BoxedVideoExporter.export(ride: rec, progress: { p in
+      DispatchQueue.main.async { self.onExportProgress(["progress": p]) }
+    }, done: { url, error in
+      DispatchQueue.main.async {
+        guard let url else {
+          if BoxedVideoExporter.wasInterrupted(error) && attempt < 3 {
+            self.onExportProgress(["progress": 0, "waiting": true])
+            self.whenOnScreen { self.makeBoxedVideo(rec, potholes: potholes, attempt: attempt + 1) }
             return
           }
-          BoxedVideoExporter.saveToPhotos(url) { saved, why in
-            DispatchQueue.main.async {
-              var info: [String: Any] = [
-                "folder": rec.folder.path, "cleanVideo": rec.videoURL.path, "boxedVideo": url.path,
-                "savedToPhotos": saved, "potholes": potholes,
-              ]
-              if let why { info["photosError"] = why }
-              self.onRecordingFinished(info)
-            }
+          self.onRecordingFinished(["folder": rec.folder.path, "potholes": potholes,
+                                    "error": error?.localizedDescription ?? "Export failed"])
+          return
+        }
+        BoxedVideoExporter.saveToPhotos(url) { saved, why in
+          DispatchQueue.main.async {
+            var info: [String: Any] = [
+              "folder": rec.folder.path, "cleanVideo": rec.videoURL.path, "boxedVideo": url.path,
+              "savedToPhotos": saved, "potholes": potholes,
+            ]
+            if let why { info["photosError"] = why }
+            self.onRecordingFinished(info)
           }
-        })
+        }
       }
+    })
+  }
+
+  /// Runs `work` now if the app is on screen, otherwise as soon as it is back. Main thread.
+  private func whenOnScreen(_ work: @escaping () -> Void) {
+    if UIApplication.shared.applicationState == .active { work(); return }
+    var token: NSObjectProtocol?
+    token = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                                   object: nil, queue: .main) { _ in
+      if let t = token { NotificationCenter.default.removeObserver(t) }
+      token = nil
+      // A moment for the app to settle before the encoder starts again.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
   }
 }

@@ -17,6 +17,28 @@ export type Vehicle = {
   leanDeg: number | null;
   /** ISO time of the last tilt reading. */
   tiltReadAt: string | null;
+  /** Last A4 sheet check, if any. */
+  a4?: A4Check | null;
+};
+
+/** Result of an A4 sheet check (one photo, corners marked by hand). */
+export type A4Check = {
+  at: string;
+  photo: string;
+  /** Camera height used for the measurement (cm). */
+  heightUsedCm: number;
+  longCm: number;
+  shortCm: number;
+  longErrPct: number;
+  shortErrPct: number;
+  distanceM: number;
+  /** Size spread (1 s.d., %) from ±2 px corner placement. */
+  tapSpreadPct: number;
+  focalSource: string;
+  stabilization: string;
+  /** Tilt correction and height that give the sheet its true shape and size; null if no fit. */
+  fitTiltOffsetDeg: number | null;
+  fitHeightCm: number | null;
 };
 
 export type Setup = { vehicles: Vehicle[]; activeId: string | null };
@@ -104,6 +126,7 @@ export function rideInfo(v: Vehicle | undefined): string {
           tiltDownDeg: v.tiltDownDeg,
           leanDeg: v.leanDeg,
           tiltReadAt: v.tiltReadAt,
+          a4: v.a4 ?? null,
         }
       : { vehicleName: null },
   );

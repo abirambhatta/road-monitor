@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// Reads the rides saved by `RideRecorder` (Documents/Rides/<date>/) for the ride map.
@@ -23,6 +24,9 @@ enum RideStore {
         "distanceM": (distance(fixes) * 10).rounded() / 10,
         // Rides recorded before 9 Dec 2026 have no potholes.jsonl.
         "hasPotholeRecords": fm.fileExists(atPath: dir.appendingPathComponent("potholes.jsonl").path),
+        "hasCleanVideo": fm.fileExists(atPath: dir.appendingPathComponent("clean.mov").path),
+        // Builds before v0.12 wrote boxed.mp4 directly, so an interrupted run can have left a broken file.
+        "hasBoxedVideo": playable(dir.appendingPathComponent("boxed.mp4")),
       ]
       if let meta = object(dir.appendingPathComponent("ride.json")) {
         if let v = meta["started"] { info["started"] = v }
@@ -32,6 +36,20 @@ enum RideStore {
       }
       return info
     }
+  }
+
+  /// A video file that exists and opens with a video track and a length (a broken, half-written file does not).
+  private static func playable(_ url: URL) -> Bool {
+    guard FileManager.default.fileExists(atPath: url.path) else { return false }
+    let a = AVURLAsset(url: url)
+    return !a.tracks(withMediaType: .video).isEmpty && CMTimeGetSeconds(a.duration) > 0.5
+  }
+
+  /// Whether a ride was recorded with the phone upside down (ride.json), for remaking its boxed video.
+  static func upsideDown(_ folder: String) throws -> (URL, Bool) {
+    let dir = try checked(folder)
+    let meta = object(dir.appendingPathComponent("ride.json")) ?? [:]
+    return (dir, (meta["upside_down"] as? Bool) ?? false)
   }
 
   /// One ride: its pothole records (with the full path of each photo) and its GPS track.

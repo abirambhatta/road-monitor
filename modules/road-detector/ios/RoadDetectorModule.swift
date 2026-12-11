@@ -5,6 +5,9 @@ public final class RoadDetectorModule: Module {
   public func definition() -> ModuleDefinition {
     Name("RoadDetector")
 
+    /// Progress of "Make boxed video" from History: { folder, progress 0-1 }.
+    Events("onBoxedVideoProgress")
+
     /// Back lenses this phone has, as AVCaptureDevice type names.
     Function("availableLenses") { () -> [String] in
       let types: [AVCaptureDevice.DeviceType] = [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTelephotoCamera]
@@ -42,6 +45,28 @@ public final class RoadDetectorModule: Module {
     /// Averages the motion sensors for `seconds` (phone in its mount, vehicle still): camera tilt down and lean.
     AsyncFunction("readTilt") { (seconds: Double, promise: Promise) in
       RideMotion.readTilt(seconds: max(0.5, min(seconds, 10))) { promise.resolve($0) }
+    }
+
+    /// Makes (again) the copy of a ride's video with the boxes drawn in, and adds it to Photos.
+    /// Keep the app on screen meanwhile: iOS stops video encoding in the background.
+    AsyncFunction("makeBoxedVideo") { (folder: String, promise: Promise) in
+      let (dir, flip) = try RideStore.upsideDown(folder)
+      BoxedVideoExporter.export(folder: dir, upsideDown: flip, progress: { [weak self] p in
+        self?.sendEvent("onBoxedVideoProgress", ["folder": dir.path, "progress": p])
+      }, done: { url, error in
+        guard let url else {
+          let interrupted = BoxedVideoExporter.wasInterrupted(error)
+          promise.reject(interrupted ? "ERR_INTERRUPTED" : "ERR_BOXED_VIDEO",
+                         interrupted ? "Stopped because the app left the screen. Keep it open and try again."
+                                     : (error?.localizedDescription ?? "Could not make the boxed video"))
+          return
+        }
+        BoxedVideoExporter.saveToPhotos(url) { saved, why in
+          var info: [String: Any] = ["boxedVideo": url.path, "savedToPhotos": saved]
+          if let why { info["photosError"] = why }
+          promise.resolve(info)
+        }
+      })
     }
 
     /// One saved ride: pothole records (with photo paths) and the GPS track.
@@ -87,6 +112,11 @@ public final class RoadDetectorModule: Module {
 
       AsyncFunction("stopRecording") { (view: RoadDetectorView, promise: Promise) in
         view.stopRecording(promise)
+      }.runOnQueue(.main)
+
+      /// A4 check: 1 s of gravity, then one camera frame saved as a photo.
+      AsyncFunction("takeSnapshot") { (view: RoadDetectorView, promise: Promise) in
+        view.takeSnapshot(promise)
       }.runOnQueue(.main)
     }
   }
