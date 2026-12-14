@@ -636,7 +636,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   /// For the A4 check: averages gravity for 1 s (phone in its mount, vehicle still), then saves the next camera
   /// frame as a JPEG (turned upright if the phone is upside down) in Documents/Calibration. Resolves with the
   /// photo path, frame size, gravity (device axes, g), lens field of view and, if the camera gives it, the
-  /// frame's intrinsic matrix. Main thread.
+  /// frame's intrinsic matrix, plus the four-sided shapes SheetFinder sees in the photo. Main thread.
   func takeSnapshot(_ promise: Promise) {
     lock.lock(); let recording = recorder != nil; lock.unlock()
     if recording { promise.reject("ERR_SNAPSHOT", "Stop the recording first"); return }
@@ -706,6 +706,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
           info["intrinsics"] = ["fx": Double(k.columns.0.x), "fy": Double(k.columns.1.y),
                                 "cx": Double(k.columns.2.x), "cy": Double(k.columns.2.y)]
         }
+        // Candidate sheets found in the photo (same orientation as the saved JPEG); the app picks the A4 one.
+        info["sheets"] = SheetFinder.find(img, context: RoadDetectorView.photoContext)
         promise.resolve(info)
       }
       self.lock.unlock()

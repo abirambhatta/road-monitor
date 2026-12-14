@@ -94,7 +94,13 @@ export type Snapshot = {
   takenAt: string;
   /** The frame's own camera matrix (pixels), when the camera gives it. */
   intrinsics?: { fx: number; fy: number; cx: number; cy: number };
+  /** Four-sided shapes found in the photo (corners as fractions of the photo, origin top left). */
+  sheets?: SheetCandidate[];
 };
+
+/** A possible A4 sheet found in the photo: "bright" (bright patch traced), "bright-coarse" (not refined at full
+ * size) or "vision" (Apple Vision rectangle). */
+export type SheetCandidate = { corners: { x: number; y: number }[]; source: string; confidence: number };
 
 /** A saved ride, as listed by the native module (newest first). */
 export type RideSummary = {

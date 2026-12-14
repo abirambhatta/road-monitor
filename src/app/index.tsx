@@ -524,8 +524,9 @@ export default function InspectScreen() {
                 <Glass style={styles.a4Card}>
                   <Text style={styles.a4Title}>A4 sheet check</Text>
                   <Text style={styles.hintText}>
-                    Lay an A4 sheet flat on the road 1.5–3 m ahead, fully in view. Phone in its mount as when riding,
-                    vehicle still. The photo is taken after 1 s of keeping still.
+                    Lay an A4 sheet flat on the road about 2–4 m ahead, long side pointing straight ahead, fully in
+                    view and away from white paint. Phone in its mount as when riding, vehicle still. The photo is
+                    taken after 1 s of keeping still; the app then finds the sheet.
                   </Text>
                   {a4Error ? <Text style={[styles.hintText, { color: color.danger }]}>{a4Error}</Text> : null}
                   <View style={styles.a4Buttons}>

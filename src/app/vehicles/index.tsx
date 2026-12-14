@@ -219,20 +219,20 @@ export default function VehiclesScreen() {
 
           <Group
             title="3. A4 sheet check"
-            footer="Checks the calibration on a real object. Lay an A4 sheet flat on the road 1.5–3 m ahead, long side pointing straight ahead. The camera opens; take the photo with the phone in its mount, then tap the sheet's corners."
+            footer="Finds the camera height and tilt correction from a real object, and checks them. Lay an A4 sheet flat on the road about 2–4 m ahead, long side pointing straight ahead. The camera opens; take the photo with the phone in its mount. The app finds the sheet's corners; correct them if needed."
           >
             <Row
               icon="doc.viewfinder"
               iconTint="#BF5AF2"
               label={active.a4 ? 'Check again' : 'Start the check'}
               detail={
-                active.heightCm == null
-                  ? 'Set the camera height first'
-                  : active.a4
+                active.a4
+                  ? active.a4.longCm != null && active.a4.shortCm != null
                     ? `Last ${new Date(active.a4.at).toLocaleDateString()}: ${active.a4.longCm.toFixed(1)} × ${active.a4.shortCm.toFixed(1)} cm (true 29.7 × 21.0)`
-                    : 'Needs the camera height'
+                    : `Last ${new Date(active.a4.at).toLocaleDateString()}: fitted only (no tape height)`
+                  : 'No tape height needed'
               }
-              onPress={active.heightCm == null ? () => askHeight(active) : () => router.navigate('/?a4=1')}
+              onPress={() => router.navigate('/?a4=1')}
             />
             {active.a4 && active.a4.fitHeightCm != null ? (
               <Row

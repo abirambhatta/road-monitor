@@ -21,21 +21,24 @@ export type Vehicle = {
   a4?: A4Check | null;
 };
 
-/** Result of an A4 sheet check (one photo, corners marked by hand). */
+/** Result of an A4 sheet check (one photo; corners found by the app or tapped). */
 export type A4Check = {
   at: string;
   photo: string;
-  /** Camera height used for the measurement (cm). */
-  heightUsedCm: number;
-  longCm: number;
-  shortCm: number;
-  longErrPct: number;
-  shortErrPct: number;
-  distanceM: number;
+  /** Tape-measured camera height used for the measurement (cm); null when there was no tape height. */
+  heightUsedCm: number | null;
+  /** The sheet measured with the tape height (null without one). */
+  longCm: number | null;
+  shortCm: number | null;
+  longErrPct: number | null;
+  shortErrPct: number | null;
+  distanceM: number | null;
   /** Size spread (1 s.d., %) from ±2 px corner placement. */
-  tapSpreadPct: number;
+  tapSpreadPct: number | null;
   focalSource: string;
   stabilization: string;
+  /** How the corners were set: "found", "found, then moved" or "tapped". Older checks: missing (tapped). */
+  corners?: string;
   /** Tilt correction and height that give the sheet its true shape and size; null if no fit. */
   fitTiltOffsetDeg: number | null;
   fitHeightCm: number | null;

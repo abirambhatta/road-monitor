@@ -180,8 +180,9 @@ export type A4Fit = {
  */
 export function fitA4(corners: Point[], input: A4Input): A4Fit | null {
   const want = A4_LONG_CM / A4_SHORT_CM;
+  const { k } = cameraMatrix(input);
   const ratioAt = (d: number) => {
-    const r = measureA4(corners, { ...input, tiltOffsetDeg: d });
+    const r = sides(corners, k, gravityInCamera(input.gravity, d), 1);
     return r ? r.longCm / r.shortCm : null;
   };
   let best: { d: number; e: number } | null = null;
@@ -205,4 +206,40 @@ export function fitA4(corners: Point[], input: A4Input): A4Fit | null {
   const heightCm = atTilt.suggestedHeightCm;
   const check = measureA4(corners, { ...input, tiltOffsetDeg: best.d, heightCm });
   return check ? { tiltOffsetDeg: best.d, heightCm, check } : null;
+}
+
+export type SheetPick = {
+  /** Index in the candidate list. */
+  index: number;
+  /** Corners in frame pixels. */
+  corners: Point[];
+  /** Long/short ratio measured with the gravity tilt, against the true 1.414 (fraction). */
+  ratioErr: number;
+  fit: A4Fit | null;
+};
+
+/**
+ * Ranks four-sided shapes found in the photo by how much they look like an A4 sheet lying on the road: the shape
+ * must be on the road (below the horizon), its long/short ratio within 25% of A4's with the measured tilt, and
+ * best if a small tilt correction gives the exact shape. With a tape height, the size counts too. Best first.
+ */
+export function rankSheets(candidates: Point[][], input: Omit<A4Input, 'heightCm'> & { heightCm?: number | null }): SheetPick[] {
+  const want = A4_LONG_CM / A4_SHORT_CM;
+  const h = input.heightCm != null && input.heightCm > 0 ? input.heightCm : null;
+  const { k } = cameraMatrix(input);
+  const g = gravityInCamera(input.gravity, input.tiltOffsetDeg ?? 0);
+  const out: (SheetPick & { score: number })[] = [];
+  candidates.forEach((corners, index) => {
+    if (corners.length !== 4) return;
+    const m = sides(corners, k, g, (h ?? 100) / 100);
+    if (!m || m.shortCm <= 0) return;
+    const ratioErr = Math.abs(m.longCm / m.shortCm - want) / want;
+    if (ratioErr > 0.25) return;
+    const fit = fitA4(corners, { ...input, heightCm: h ?? 100 });
+    // Size against the true sheet, only when a tape height gives real centimetres.
+    const sizeErr = h != null ? Math.abs(m.longCm + m.shortCm - (A4_LONG_CM + A4_SHORT_CM)) / (A4_LONG_CM + A4_SHORT_CM) : 0;
+    const score = (fit ? Math.abs(fit.tiltOffsetDeg) / 60 : 0.1 + ratioErr) + sizeErr;
+    out.push({ index, corners, ratioErr, fit, score });
+  });
+  return out.sort((a, b) => a.score - b.score).map(({ score: _s, ...p }) => p);
 }
