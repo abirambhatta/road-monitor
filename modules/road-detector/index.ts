@@ -236,3 +236,73 @@ export async function makeBoxedVideo(folder: string): Promise<BoxedVideoResult |
 export function addBoxedVideoProgressListener(listener: (e: { folder: string; progress: number }) => void) {
   return nativeModule?.addListener('onBoxedVideoProgress', listener) ?? { remove() {} };
 }
+
+// ---------------- LiDAR depth test ----------------
+
+/** One hole found in the LiDAR map (sizes measured on the road plane; depth below it). */
+export type LidarHole = {
+  lengthCm: number;
+  widthCm: number;
+  areaCm2: number;
+  /** 95th percentile of the 2 cm cells' depths. */
+  maxDepthCm: number;
+  meanDepthCm: number;
+  volumeL: number;
+  /** Mean spread of the samples inside its cells: how noisy the depth is there. */
+  noiseCm: number;
+  samplesPerCell: number;
+  cells: number;
+  /** Horizontal distance from the phone now. */
+  distanceM: number;
+};
+
+export type LidarStatus = {
+  supported: boolean;
+  /** ARKit tracking: "normal", or why it is limited. Depth is only added while it is "normal". */
+  tracking: string;
+  speedMs: number;
+  /** Depth frames added per second. */
+  fps: number;
+  /** Road points used from the last frame. */
+  points: number;
+  /** 2 cm map cells measured so far. */
+  cells: number;
+  framesUsed: number;
+  framesRejected: number;
+  planeOk: boolean;
+  /** Largest first, at most 5. */
+  holes: LidarHole[];
+  error?: string;
+};
+
+export type LidarScanViewProps = ViewProps & {
+  active?: boolean;
+  /** ARKit's smoothed depth (less noise, but blends frames over time). Default false. */
+  smoothed?: boolean;
+  /** A hole needs cells at least this deep (default 1.5 cm). */
+  holeDepthCm?: number;
+  /** Depth farther than this is ignored (default 3 m). */
+  maxRangeM?: number;
+  onStatus?: (event: NativeSyntheticEvent<LidarStatus>) => void;
+};
+
+export type LidarScanHandle = {
+  reset(): Promise<void>;
+  /** Saves the map and holes to Documents/LidarTests/<date>/scan.json; resolves with the file path. */
+  save(note?: string): Promise<string>;
+};
+
+const lidarModule = requireOptionalNativeModule<{ isSupported(): boolean }>('LidarScan');
+
+export const LidarScanView: ComponentType<LidarScanViewProps & { ref?: Ref<LidarScanHandle> }> | null = lidarModule
+  ? requireNativeView('LidarScan')
+  : null;
+
+/** True on phones with a LiDAR scanner. False in builds without the module. */
+export function isLidarSupported(): boolean {
+  try {
+    return lidarModule?.isSupported() ?? false;
+  } catch {
+    return false;
+  }
+}

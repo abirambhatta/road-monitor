@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -88,6 +89,13 @@ export default function MaterialsScreen() {
       >
         <Row label="Potholes found" value={String(found)} />
         <Row label="With a measured size" value="0" detail="Measuring is not built yet" />
+      </Group>
+
+      <Group
+        title="Experiment"
+        footer="Tests whether the iPhone's LiDAR can measure a pothole's size and depth while the phone moves slowly. Check the numbers against a tape measure before trusting them."
+      >
+        <Row icon="dot.radiowaves.left.and.right" label="LiDAR depth test" onPress={() => router.push('/materials/lidar')} />
       </Group>
     </ScrollView>
   );
