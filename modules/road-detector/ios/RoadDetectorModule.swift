@@ -105,6 +105,9 @@ public final class RoadDetectorModule: Module {
       Prop("rideInfo") { (view: RoadDetectorView, value: String?) in
         view.setRideInfo(value)
       }
+      Prop("sizing") { (view: RoadDetectorView, value: String?) in
+        view.setSizing(value)
+      }
 
       AsyncFunction("startRecording") { (view: RoadDetectorView) -> String in
         try view.startRecording()

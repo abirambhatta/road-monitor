@@ -117,6 +117,24 @@ export function removeVehicle(id: string) {
   });
 }
 
+/**
+ * Calibration for pothole sizes (test build), as JSON for the camera view; undefined when not calibrated.
+ * Uses the A4 check's fitted height and tilt correction when that check is newer than the tilt reading (it then
+ * also absorbs focal-length and crop errors); otherwise the tape height with no correction.
+ */
+export function sizingInfo(v: Vehicle | undefined): string | undefined {
+  if (!v || !isCalibrated(v)) return undefined;
+  const a4 = v.a4;
+  const a4Newer = a4 != null && a4.fitHeightCm != null && (!v.tiltReadAt || a4.at >= v.tiltReadAt);
+  return JSON.stringify({
+    heightCm: a4Newer ? a4!.fitHeightCm : v.heightCm,
+    tiltOffsetDeg: a4Newer ? (a4!.fitTiltOffsetDeg ?? 0) : 0,
+    calTiltDownDeg: v.tiltDownDeg,
+    calLeanDeg: v.leanDeg,
+    source: a4Newer ? 'A4 check' : 'tape only',
+  });
+}
+
 /** What goes into ride.json as "setup" when a ride starts. */
 export function rideInfo(v: Vehicle | undefined): string {
   return JSON.stringify(

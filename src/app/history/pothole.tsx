@@ -114,14 +114,28 @@ export default function PotholeDetail() {
         ) : null}
       </Group>
 
-      <Group
-        title="Not measured yet"
-        footer="Size needs the mount calibrated (Vehicles tab) and the measuring step, which is not built yet. No size or amount is guessed."
-      >
-        <Row label="Length × width" value="—" />
-        <Row label="Depth" value="—" />
-        <Row label="Material required" value="—" detail="Needs size and depth" />
-      </Group>
+      {p.size ? (
+        <Group
+          title="Size from the camera (test)"
+          footer={`From the box at the closest clear view, on a flat road, with the ${p.size.calibration ?? 'tape only'} calibration. The box includes some margin. Not checked against a tape yet. Small 10-20 cm, medium 20-45 cm, large 45-75 cm average diameter (FAA, n.d.).`}
+        >
+          <Row
+            label="Size category"
+            value={p.size.issue ? 'Not usable' : p.size.category[0].toUpperCase() + p.size.category.slice(1)}
+            detail={p.size.issue ? `Box ${p.size.issue}` : `Average diameter ${Math.round(p.size.mean_cm)} cm`}
+          />
+          <Row label="Length × width" value={`${Math.round(p.size.length_cm)} × ${Math.round(p.size.width_cm)} cm`} />
+          <Row label="Area (ellipse in the box)" value={`${(p.size.area_cm2 / 10000).toFixed(2)} m²`} />
+          <Row label="Distance when measured" value={`${p.size.distance_m.toFixed(1)} m`} />
+        </Group>
+      ) : (
+        <Group
+          title="No size"
+          footer="The vehicle was not calibrated when this ride was recorded (Vehicles tab: camera height and tilt), or the ride is older than the size test. No size is guessed."
+        >
+          <Row label="Length × width" value="—" />
+        </Group>
+      )}
     </ScrollView>
   );
 }

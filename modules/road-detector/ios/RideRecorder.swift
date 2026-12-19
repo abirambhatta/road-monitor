@@ -10,6 +10,7 @@ import UIKit
 ///   gps.jsonl         one line per GPS fix: unix time, t (s from start), lat, lon, accuracy, speed, course
 ///                     (direction of travel) and compass heading (true and magnetic), each with its accuracy
 ///   potholes.jsonl    one line per pothole: its tracked id, times, best box, GPS at that moment, photo name
+///                     and (test build) "size": camera size of the box at that moment, when calibrated
 ///   potholes/<id>.jpg a photo of each pothole from its closest clear frame
 ///   ride.json         lens, model, frame rate, start time, first-frame time, frame size, orientation
 /// Video frames are appended on the capture queue; detection lines arrive from the
@@ -217,7 +218,8 @@ final class RideRecorder {
   /// potholes/<id>.jpg. JPEG encoding happens on the log queue, off the inference queue.
   /// The stabiliser's times are frame timestamps (seconds on the camera clock); here they become seconds
   /// from the start of the video, like `t` in detections.jsonl.
-  func logPothole(_ p: LabelStabiliser.Finished, photo: CGImage?) {
+  /// `size`: camera size at the closest clear view (test build; nil when the vehicle is not calibrated).
+  func logPothole(_ p: LabelStabiliser.Finished, photo: CGImage?, size: [String: Any]? = nil) {
     lock.lock()
     let s0 = startPTS.isValid ? CMTimeGetSeconds(startPTS) : nil
     lock.unlock()
@@ -239,6 +241,7 @@ final class RideRecorder {
       ],
     ]
     for (k, v) in position(at: tBest) { line[k] = v }
+    if let size { line["size"] = size }
     let name = "potholes/\(p.id).jpg"
     if photo != nil { line["photo"] = name }
     let url = folder.appendingPathComponent(name)

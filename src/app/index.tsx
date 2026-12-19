@@ -20,7 +20,7 @@ import {
 } from '../../modules/road-detector';
 import { Glass, GlassButton, GlassGroup } from '../components/glass';
 import { VEHICLE_SYMBOL } from '../components/ui';
-import { activeVehicle, isCalibrated, rideInfo, useSetup } from '../state/setup';
+import { activeVehicle, isCalibrated, rideInfo, sizingInfo, useSetup } from '../state/setup';
 import { distanceM, formatCoord, formatDuration } from '../domain/format';
 import type { GeoPoint } from '../domain/types';
 import { setRecording } from '../state/recording';
@@ -150,6 +150,8 @@ export default function InspectScreen() {
   const setup = useSetup();
   const vehicle = activeVehicle(setup);
   const vehicleInfo = useMemo(() => rideInfo(vehicle), [vehicle]);
+  const sizing = useMemo(() => sizingInfo(vehicle), [vehicle]);
+  const mountWarning = status?.mount?.warning || '';
   const showControls = !inspecting || hudVisible;
 
   // Only one camera preview may be active; unmount it when the tab loses focus.
@@ -346,6 +348,7 @@ export default function InspectScreen() {
           stabilization={strongSteady ? 'strong' : 'standard'}
           frameRate={frameRate}
           rideInfo={vehicleInfo}
+          sizing={sizing}
           upsideDown={side === -90}
           confidence={0.25}
           onStatus={(e) => setStatus(e.nativeEvent)}
@@ -388,9 +391,16 @@ export default function InspectScreen() {
               <Chip symbol="cpu" text={modelChip.text} dot={modelChip.dot} />
               <Chip
                 symbol={vehicle ? VEHICLE_SYMBOL[vehicle.vehicle] : 'questionmark'}
-                text={`${vehicle?.name ?? 'No vehicle set'}${vehicle && !isCalibrated(vehicle) ? ' · not calibrated' : ''}`}
+                text={`${vehicle?.name ?? 'No vehicle set'}${vehicle && !isCalibrated(vehicle) ? ' · not calibrated, no sizes' : ''}`}
               />
             </GlassGroup>
+          ) : null}
+          {/* Mount check (test build): stays on screen, even while the controls are hidden */}
+          {mountWarning ? (
+            <Glass style={styles.pill} tint="rgba(229,101,75,0.30)">
+              <SymbolView name="exclamationmark.triangle.fill" size={13} tintColor={color.danger} weight="medium" />
+              <Text style={styles.pillText}>{mountWarning}</Text>
+            </Glass>
           ) : null}
         </View>
 

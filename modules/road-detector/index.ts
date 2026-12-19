@@ -24,6 +24,37 @@ export type DetectorStatus = {
   recording: boolean;
   /** Video stabilisation really in use: off, standard, cinematic, cinematicExtended, cinematicExtendedEnhanced. */
   stabilization?: string;
+  /** Mount check (test build): live tilt against the calibration. */
+  mount?: MountStatus;
+};
+
+/** Live tilt and lean (smoothed over about 2 s) against the calibration, and a warning when the mount moved. */
+export type MountStatus = {
+  ready: boolean;
+  tiltNowDeg?: number;
+  leanNowDeg?: number;
+  holding?: string;
+  tiltDiffDeg?: number;
+  leanDiffDeg?: number;
+  /** Empty when fine. */
+  warning?: string;
+  /** What the pothole sizes use: "A4 check", "tape only" or "not calibrated". */
+  sizing: string;
+};
+
+/** Camera size of a pothole box at its closest clear view (test build): flat road, no depth. Not validated. */
+export type PotholeSize = {
+  length_cm: number;
+  width_cm: number;
+  /** Mean of length and width: the "average diameter" used for the category. */
+  mean_cm: number;
+  /** Ellipse inside the box (π/4 · length · width). */
+  area_cm2: number;
+  distance_m: number;
+  category: 'under 10 cm' | 'small' | 'medium' | 'large' | 'over 75 cm';
+  /** Set when the size is not usable: box cut off by the frame edge, or too far away. */
+  issue?: string;
+  calibration?: string;
 };
 
 export type RecordingStopped =
@@ -57,6 +88,8 @@ export type RoadDetectorViewProps = ViewProps & {
   frameRate?: 30 | 60;
   /** Vehicle and calibration in use (JSON text); saved into ride.json as "setup" when a ride starts. */
   rideInfo?: string;
+  /** Calibration for pothole sizes (JSON from `sizingInfo`); omit when the vehicle is not calibrated. */
+  sizing?: string;
   onStatus?: (event: NativeSyntheticEvent<DetectorStatus>) => void;
   /** `waiting`: the boxed video was interrupted (app left the screen) and restarts when the app is back. */
   onExportProgress?: (event: NativeSyntheticEvent<{ progress: number; waiting?: boolean }>) => void;
@@ -143,6 +176,8 @@ export type PotholeRecord = {
   speed_mps?: number;
   /** Largest up-down jolt (g) just after the pothole left the picture; only rides from v0.10 on. Not validated. */
   bump_g?: number;
+  /** Camera size (test build, from 19 Dec 2026); missing when the vehicle was not calibrated. */
+  size?: PotholeSize;
   photo?: string;
   /** Full path of the photo on this phone, if the file exists. */
   photoPath?: string;
