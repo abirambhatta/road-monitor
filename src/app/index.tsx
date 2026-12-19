@@ -15,6 +15,7 @@ import {
   isRoadDetectorAvailable,
   RoadDetectorView,
   type DetectorStatus,
+  type MountStatus,
   type RecordingFinished,
   type RoadDetectorHandle,
 } from '../../modules/road-detector';
@@ -151,7 +152,7 @@ export default function InspectScreen() {
   const vehicle = activeVehicle(setup);
   const vehicleInfo = useMemo(() => rideInfo(vehicle), [vehicle]);
   const sizing = useMemo(() => sizingInfo(vehicle), [vehicle]);
-  const mountWarning = status?.mount?.warning || '';
+  const mountWarning = shortMountWarning(status?.mount);
   const showControls = !inspecting || hudVisible;
 
   // Only one camera preview may be active; unmount it when the tab loses focus.
@@ -376,6 +377,19 @@ export default function InspectScreen() {
       <View pointerEvents="box-none" style={[styles.stage, stage]}>
         <RoadGuide frame={roi} dim={inspecting && !hudVisible} />
 
+        {/* Mount check (test build): its own one-line banner under the top row, so it never moves the chips.
+            Stays on screen even while the controls are hidden. */}
+        {mountWarning ? (
+          <View pointerEvents="none" style={[styles.warnRow, { top: top + 42, left, right: right + RAIL_WIDTH + space.xl }]}>
+            <Glass style={styles.pill} tint="rgba(229,101,75,0.30)">
+              <SymbolView name="exclamationmark.triangle.fill" size={13} tintColor={color.danger} weight="medium" />
+              <Text style={styles.pillText} numberOfLines={1}>
+                {mountWarning}
+              </Text>
+            </Glass>
+          </View>
+        ) : null}
+
         {/* Top row: REC + timer stay visible while recording; status chips hide with the controls */}
         <View pointerEvents="none" style={[styles.topRow, { top, left, right: right + RAIL_WIDTH + space.xl }]}>
           {inspecting ? (
@@ -395,13 +409,7 @@ export default function InspectScreen() {
               />
             </GlassGroup>
           ) : null}
-          {/* Mount check (test build): stays on screen, even while the controls are hidden */}
-          {mountWarning ? (
-            <Glass style={styles.pill} tint="rgba(229,101,75,0.30)">
-              <SymbolView name="exclamationmark.triangle.fill" size={13} tintColor={color.danger} weight="medium" />
-              <Text style={styles.pillText}>{mountWarning}</Text>
-            </Glass>
-          ) : null}
+
         </View>
 
         {showControls ? (
@@ -603,6 +611,17 @@ function RecDot() {
   return <Animated.View style={[styles.recDot, { opacity: pulse }]} />;
 }
 
+/** Short one-line text for the mount check (the native warning is long); '' when the mount is fine. */
+function shortMountWarning(m: MountStatus | undefined): string {
+  if (!m?.ready || !m.warning) return '';
+  if (m.holding === 'portrait') return 'Phone in portrait: turn it back to landscape';
+  if (m.tiltDiffDeg != null && Math.abs(m.tiltDiffDeg) > 3)
+    return `Mount tilt moved ${Math.abs(m.tiltDiffDeg).toFixed(1)}°: sizes off, recalibrate`;
+  if (m.leanDiffDeg != null && Math.abs(m.leanDiffDeg) > 4)
+    return `Mount turned ${Math.abs(m.leanDiffDeg).toFixed(1)}° sideways: recalibrate`;
+  return 'Mount moved: recalibrate';
+}
+
 function Chip({ symbol, text, dot }: { symbol: SFSymbol; text: string; dot?: string }) {
   return (
     <Glass style={styles.pill}>
@@ -669,6 +688,7 @@ const styles = StyleSheet.create({
   br: { bottom: 0, right: 0, borderBottomWidth: 2, borderRightWidth: 2, borderBottomRightRadius: 6 },
 
   topRow: { position: 'absolute', flexDirection: 'row', alignItems: 'flex-start', gap: space.sm },
+  warnRow: { position: 'absolute', alignItems: 'center' },
   status: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, flexShrink: 1 },
   pill: {
     flexDirection: 'row',
