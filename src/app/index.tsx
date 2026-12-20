@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   getAvailableLenses,
+  isLidarApp,
   isRoadDetectorAvailable,
   RoadDetectorView,
   type DetectorStatus,
@@ -48,6 +49,8 @@ const LENSES: { deviceType: string; label: string }[] = [
   { deviceType: 'AVCaptureDeviceTypeBuiltInWideAngleCamera', label: '1×' },
   { deviceType: 'AVCaptureDeviceTypeBuiltInTelephotoCamera', label: 'Tele' },
 ];
+/** RM LiDAR app: one fixed camera (picture + depth), so no lens, 60 fps or stabilisation buttons. */
+const LIDAR_APP = isLidarApp();
 const DEFAULT_LENS = 'AVCaptureDeviceTypeBuiltInWideAngleCamera';
 /** Button text for the stabilisation the camera really uses (it can fall back to a weaker mode by itself). */
 const STEADY_LABEL: Record<string, string> = {
@@ -279,6 +282,18 @@ export default function InspectScreen() {
             dot: status.thermal === 'serious' || status.thermal === 'critical' ? color.accent : color.ok,
           };
 
+  const l = status?.lidar;
+  const lidarChip: { text: string; dot: string } | null = !LIDAR_APP
+    ? null
+    : !l
+      ? { text: 'LiDAR starting…', dot: color.textFaint }
+      : l.error || !l.on
+        ? { text: `LiDAR off: ${l.error ?? 'not started'}`, dot: color.danger }
+        : {
+            text: `LiDAR ${l.fps.toFixed(0)}/s · ${l.centreM > 0 ? `centre ${l.centreM.toFixed(1)} m` : 'no reading in the middle'}`,
+            dot: l.fps >= 5 && l.valid >= 0.2 ? color.ok : color.accent,
+          };
+
   if (!permission) return <View style={styles.fill} />;
 
   if (!permission.granted) {
@@ -328,7 +343,7 @@ export default function InspectScreen() {
     top: '42%' as const,
     bottom: bottom + (inspecting ? 92 : 52),
   };
-  const lensLabel = LENSES.find((l) => l.deviceType === lens)?.label ?? '1×';
+  const lensLabel = LIDAR_APP ? 'LiDAR' : LENSES.find((l) => l.deviceType === lens)?.label ?? '1×';
   const stage = {
     width: window.height,
     height: window.width,
@@ -403,9 +418,10 @@ export default function InspectScreen() {
             <GlassGroup style={styles.status} spacing={6}>
               <GpsChip gps={gps} />
               <Chip symbol="cpu" text={modelChip.text} dot={modelChip.dot} />
+              {lidarChip ? <Chip symbol="ruler" text={lidarChip.text} dot={lidarChip.dot} /> : null}
               <Chip
                 symbol={vehicle ? VEHICLE_SYMBOL[vehicle.vehicle] : 'questionmark'}
-                text={`${vehicle?.name ?? 'No vehicle set'}${vehicle && !isCalibrated(vehicle) ? ' · not calibrated, no sizes' : ''}`}
+                text={`${vehicle?.name ?? 'No vehicle set'}${vehicle && !isCalibrated(vehicle) ? (LIDAR_APP ? ' · not calibrated' : ' · not calibrated, no sizes') : ''}`}
               />
             </GlassGroup>
           ) : null}
@@ -417,7 +433,7 @@ export default function InspectScreen() {
             {/* Right column, like the iOS Camera app in landscape: lens steps,
                 record / stop, focus lock */}
             <View style={[styles.rail, { right }]} pointerEvents="box-none">
-              {!inspecting && lenses.length > 1 ? (
+              {!inspecting && !LIDAR_APP && lenses.length > 1 ? (
                 <GlassGroup style={styles.lensGroup} spacing={4}>
                   {LENSES.filter((l) => lenses.includes(l.deviceType)).map((l) => (
                     <GlassButton
@@ -463,7 +479,7 @@ export default function InspectScreen() {
                 />
                 <Text style={[styles.lensText, focusLocked && styles.lensTextActive]}>AF</Text>
               </GlassButton>
-              {RoadDetectorView ? (
+              {RoadDetectorView && !LIDAR_APP ? (
                 <GlassButton
                   onPress={() => {
                     Haptics.selectionAsync();
@@ -478,7 +494,7 @@ export default function InspectScreen() {
                   </Text>
                 </GlassButton>
               ) : null}
-              {RoadDetectorView && !inspecting ? (
+              {RoadDetectorView && !LIDAR_APP && !inspecting ? (
                 <GlassButton
                   onPress={() => {
                     Haptics.selectionAsync();

@@ -19,6 +19,12 @@ on:
         type: choice
         options: [Debug, Release]
         default: Debug
+      # Each variant is its own app on the phone (own name, bundle ID and data); see app.config.ts.
+      variant:
+        description: "App: camera = Road Monitor (camera size), lidar = RM LiDAR (model + LiDAR depth)"
+        type: choice
+        options: [camera, lidar]
+        default: camera
 
 # Only one build of this workflow at a time; a newer run cancels an older one.
 concurrency:
@@ -34,6 +40,7 @@ jobs:
         working-directory: .
     env:
       CONFIG: ${{ inputs.configuration }}
+      APP_VARIANT: ${{ inputs.variant }}
       # Expo SDK 58 requires Xcode 26.4+ (docs.expo.dev/versions/v58.0.0,
       # "Support for Android and iOS versions" table).
       #  - macos-15 default Xcode 16.4 / Swift 6.1 failed: "Swift tools version
@@ -111,11 +118,11 @@ jobs:
           test -n "$APP" || { echo "No .app found"; exit 1; }
           rm -rf Payload && mkdir Payload
           cp -R "$APP" Payload/
-          zip -qry "road-monitor-${CONFIG}-unsigned.ipa" Payload
+          zip -qry "road-monitor-${APP_VARIANT}-${CONFIG}-unsigned.ipa" Payload
           ls -lh *.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: road-monitor-ios-${{ inputs.configuration }}
+          name: road-monitor-ios-${{ inputs.variant }}-${{ inputs.configuration }}
           path: "*.ipa"
           retention-days: 7

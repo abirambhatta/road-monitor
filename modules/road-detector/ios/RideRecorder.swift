@@ -11,6 +11,8 @@ import UIKit
 ///                     (direction of travel) and compass heading (true and magnetic), each with its accuracy
 ///   potholes.jsonl    one line per pothole: its tracked id, times, best box, GPS at that moment, photo name
 ///                     and (test build) "size": camera size of the box at that moment, when calibrated
+///                     and (LiDAR app) "lidar": depth, size and volume measured by the LiDAR
+///   potholes/<id>_depth.f32 (LiDAR app) the depth map behind that measurement
 ///   potholes/<id>.jpg a photo of each pothole from its closest clear frame
 ///   ride.json         lens, model, frame rate, start time, first-frame time, frame size, orientation
 /// Video frames are appended on the capture queue; detection lines arrive from the
@@ -219,7 +221,7 @@ final class RideRecorder {
   /// The stabiliser's times are frame timestamps (seconds on the camera clock); here they become seconds
   /// from the start of the video, like `t` in detections.jsonl.
   /// `size`: camera size at the closest clear view (test build; nil when the vehicle is not calibrated).
-  func logPothole(_ p: LabelStabiliser.Finished, photo: CGImage?, size: [String: Any]? = nil) {
+  func logPothole(_ p: LabelStabiliser.Finished, photo: CGImage?, size: [String: Any]? = nil, depth: DepthTrack? = nil) {
     lock.lock()
     let s0 = startPTS.isValid ? CMTimeGetSeconds(startPTS) : nil
     lock.unlock()
@@ -242,6 +244,21 @@ final class RideRecorder {
     ]
     for (k, v) in position(at: tBest) { line[k] = v }
     if let size { line["size"] = size }
+    // LiDAR app: the readings, and the closest depth map so the measurement can be repeated on the laptop.
+    let mapName = "potholes/\(p.id)_depth.f32"
+    var mapData: Data?
+    if let depth {
+      var d = depth.record
+      if let m = depth.map {
+        mapData = m.values.withUnsafeBytes { Data($0) }
+        let r = depth.mapRect
+        d["map"] = ["file": mapName, "width": m.width, "height": m.height, "fx": m.fx, "fy": m.fy, "cx": m.cx,
+                    "cy": m.cy, "t": rel(m.time), "unit": "metres, float32, row by row",
+                    "box": [Double(r.minX), Double(r.minY), Double(r.maxX), Double(r.maxY)]] as [String: Any]
+      }
+      line["lidar"] = d
+    }
+    let mapURL = folder.appendingPathComponent(mapName)
     let name = "potholes/\(p.id).jpg"
     if photo != nil { line["photo"] = name }
     let url = folder.appendingPathComponent(name)
@@ -250,6 +267,7 @@ final class RideRecorder {
       if let photo, let jpg = UIImage(cgImage: photo).jpegData(compressionQuality: 0.8) {
         try? jpg.write(to: url)
       }
+      if let mapData { try? mapData.write(to: mapURL) }
       guard var data = try? JSONSerialization.data(withJSONObject: line) else { return }
       data.append(0x0A)
       handle.write(data)

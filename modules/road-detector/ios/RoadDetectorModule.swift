@@ -15,6 +15,9 @@ public final class RoadDetectorModule: Module {
         .devices.map { $0.deviceType.rawValue }
     }
 
+    /// True in the "RM LiDAR" app, where the camera is the LiDAR depth camera.
+    Function("lidarApp") { () -> Bool in RoadDetectorView.lidarApp }
+
     /// Whether this build contains a model, and why not if it doesn't.
     Function("modelInfo") { () -> [String: Any] in
       let d = RoadDetectorView.loadDetector()

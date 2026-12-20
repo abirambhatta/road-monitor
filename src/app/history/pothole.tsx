@@ -114,6 +114,37 @@ export default function PotholeDetail() {
         ) : null}
       </Group>
 
+      {p.lidar ? (
+        p.lidar.max_depth_cm != null ? (
+          <Group
+            title="Depth from the LiDAR (test)"
+            footer={`Middle value of the ${p.lidar.frames_used} closest usable frames (${p.lidar.frames_usable} of ${p.lidar.frames_tried} frames gave a depth). Depth is measured from the road surface around the box. Not checked against a tape yet.`}
+          >
+            <Row
+              label="Deepest part"
+              value={`${p.lidar.max_depth_cm.toFixed(1)} cm`}
+              detail={`Between ${p.lidar.depth_low_cm?.toFixed(1)} and ${p.lidar.depth_high_cm?.toFixed(1)} cm in those frames`}
+            />
+            <Row label="Average depth" value={`${p.lidar.mean_depth_cm?.toFixed(1)} cm`} />
+            <Row
+              label="Length × width of the dip"
+              value={`${Math.round(p.lidar.length_cm ?? 0)} × ${Math.round(p.lidar.width_cm ?? 0)} cm`}
+            />
+            <Row label="Area of the dip" value={`${((p.lidar.area_cm2 ?? 0) / 10000).toFixed(2)} m²`} />
+            <Row label="Volume" value={`${p.lidar.volume_l?.toFixed(1)} litres`} />
+            <Row
+              label="Distance when measured"
+              value={`${p.lidar.distance_m?.toFixed(1)} m`}
+              detail={`Road surface noise ${p.lidar.noise_cm?.toFixed(1)} cm · camera height read as ${Math.round(p.lidar.camera_height_cm ?? 0)} cm`}
+            />
+          </Group>
+        ) : (
+          <Group title="No LiDAR depth" footer={`${p.lidar.frames_tried} frames tried. No depth is guessed.`}>
+            <Row label="Main reason" detail={p.lidar.main_issue ?? 'Unknown'} />
+          </Group>
+        )
+      ) : null}
+
       {p.size ? (
         <Group
           title="Size from the camera (test)"

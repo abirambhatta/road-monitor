@@ -24,8 +24,46 @@ export type DetectorStatus = {
   recording: boolean;
   /** Video stabilisation really in use: off, standard, cinematic, cinematicExtended, cinematicExtendedEnhanced. */
   stabilization?: string;
+  /** LiDAR depth, only in the "RM LiDAR" app. */
+  lidar?: DetectorLidar;
   /** Mount check (test build): live tilt against the calibration. */
   mount?: MountStatus;
+};
+
+export type DetectorLidar = {
+  /** The LiDAR depth camera is in use; false = the normal camera took over (see `error`). */
+  on: boolean;
+  /** Depth maps per second. */
+  fps: number;
+  format: string;
+  /** Depth in the middle of the view (m); 0 = no reading there. */
+  centreM: number;
+  /** Share of the view with a depth reading (0-1). */
+  valid: number;
+  error?: string;
+};
+
+/** LiDAR measurement of a pothole (RM LiDAR app): medians over its closest usable frames. Not validated. */
+export type PotholeLidar = {
+  frames_tried: number;
+  frames_usable: number;
+  frames_used: number;
+  /** Most common reason a frame gave no depth. */
+  main_issue?: string;
+  /** Missing when no frame gave a depth. */
+  max_depth_cm?: number;
+  mean_depth_cm?: number;
+  /** Lowest and highest max depth over the frames used. */
+  depth_low_cm?: number;
+  depth_high_cm?: number;
+  length_cm?: number;
+  width_cm?: number;
+  /** The dip's own outline, not the box. */
+  area_cm2?: number;
+  volume_l?: number;
+  noise_cm?: number;
+  distance_m?: number;
+  camera_height_cm?: number;
 };
 
 /** Live tilt and lean (smoothed over about 2 s) against the calibration, and a warning when the mount moved. */
@@ -178,6 +216,8 @@ export type PotholeRecord = {
   bump_g?: number;
   /** Camera size (test build, from 19 Dec 2026); missing when the vehicle was not calibrated. */
   size?: PotholeSize;
+  /** LiDAR depth and size; only rides recorded with the RM LiDAR app. */
+  lidar?: PotholeLidar;
   photo?: string;
   /** Full path of the photo on this phone, if the file exists. */
   photoPath?: string;
@@ -192,6 +232,8 @@ export type RideDetail = {
 };
 
 type NativeModuleShape = {
+  /** From 20 Dec 2026. */
+  lidarApp?(): boolean;
   availableLenses(): string[];
   modelInfo(): { loaded: boolean; name: string; classes: string[]; error?: string };
   listRides(): Promise<RideSummary[]>;
@@ -219,6 +261,15 @@ export const isRoadDetectorAvailable = nativeModule != null;
 
 export const RoadDetectorView: ComponentType<RoadDetectorViewProps & { ref?: Ref<RoadDetectorHandle> }> | null =
   nativeModule ? requireNativeView('RoadDetector') : null;
+
+/** True in the "RM LiDAR" app: the camera is the LiDAR depth camera, so lens, 60 fps and stabilisation are fixed. */
+export function isLidarApp(): boolean {
+  try {
+    return nativeModule?.lidarApp?.() ?? false;
+  } catch {
+    return false;
+  }
+}
 
 export function getAvailableLenses(): string[] {
   try {
