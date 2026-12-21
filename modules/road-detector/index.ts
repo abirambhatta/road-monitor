@@ -41,6 +41,9 @@ export type DetectorLidar = {
   /** Share of the view with a depth reading (0-1). */
   valid: number;
   error?: string;
+  /** RM LiDAR Wide only: true = 0.5x picture with LiDAR depth; false = it fell back to 1x (see `wideError`). */
+  wide?: boolean;
+  wideError?: string;
 };
 
 /** LiDAR measurement of a pothole (RM LiDAR app): medians over its closest usable frames. Not validated. */
@@ -234,6 +237,8 @@ export type RideDetail = {
 type NativeModuleShape = {
   /** From 20 Dec 2026. */
   lidarApp?(): boolean;
+  /** From 21 Dec 2026. */
+  lidarWideApp?(): boolean;
   availableLenses(): string[];
   modelInfo(): { loaded: boolean; name: string; classes: string[]; error?: string };
   listRides(): Promise<RideSummary[]>;
@@ -266,6 +271,15 @@ export const RoadDetectorView: ComponentType<RoadDetectorViewProps & { ref?: Ref
 export function isLidarApp(): boolean {
   try {
     return nativeModule?.lidarApp?.() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/** True in the "RM LiDAR Wide" app: the 0.5x camera finds potholes while the LiDAR measures the middle of the view. */
+export function isLidarWideApp(): boolean {
+  try {
+    return nativeModule?.lidarWideApp?.() ?? false;
   } catch {
     return false;
   }

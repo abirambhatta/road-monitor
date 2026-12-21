@@ -17,6 +17,8 @@ public final class RoadDetectorModule: Module {
 
     /// True in the "RM LiDAR" app, where the camera is the LiDAR depth camera.
     Function("lidarApp") { () -> Bool in RoadDetectorView.lidarApp }
+    /// True in the "RM LiDAR Wide" app, where the 0.5x camera and the LiDAR run together.
+    Function("lidarWideApp") { () -> Bool in RoadDetectorView.wideApp }
 
     /// Whether this build contains a model, and why not if it doesn't.
     Function("modelInfo") { () -> [String: Any] in

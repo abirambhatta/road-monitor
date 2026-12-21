@@ -7,9 +7,16 @@ import type { ConfigContext, ExpoConfig } from 'expo/config';
 // One iPhone app per measuring method, so they can be installed side by side (a free Apple ID allows three
 // sideloaded apps at a time). Each has its own name, bundle ID, icon and data. APP_VARIANT is chosen when the
 // GitHub build is started; empty = the normal app (camera size).
-const VARIANTS: Record<string, { name: string; id: string; icon: string; lidarDepth: boolean }> = {
+const VARIANTS: Record<string, { name: string; id: string; icon: string; infoPlist: Record<string, boolean> }> = {
   // The model and the LiDAR depth camera together on the Inspect screen.
-  lidar: { name: 'RM LiDAR', id: 'lidar', icon: './assets/icon-lidar.png', lidarDepth: true },
+  lidar: { name: 'RM LiDAR', id: 'lidar', icon: './assets/icon-lidar.png', infoPlist: { RMLidarDepth: true } },
+  // The same, but the model looks through the 0.5x camera while the LiDAR measures (two cameras at once).
+  lidarwide: {
+    name: 'RM LiDAR Wide',
+    id: 'lidarwide',
+    icon: './assets/icon-lidar-wide.png',
+    infoPlist: { RMLidarDepth: true, RMLidarWide: true },
+  },
 };
 
 export default ({ config }: ConfigContext): ExpoConfig => {
@@ -29,8 +36,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           ios: {
             ...config.ios,
             bundleIdentifier: `${config.ios?.bundleIdentifier}.${variant.id}`,
-            // Read by RoadDetectorView.lidarApp.
-            infoPlist: { ...config.ios?.infoPlist, RMLidarDepth: variant.lidarDepth },
+            // Read by RoadDetectorView.lidarApp and wideApp.
+            infoPlist: { ...config.ios?.infoPlist, ...variant.infoPlist },
           },
         }
       : {}),

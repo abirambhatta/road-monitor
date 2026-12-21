@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   getAvailableLenses,
   isLidarApp,
+  isLidarWideApp,
   isRoadDetectorAvailable,
   RoadDetectorView,
   type DetectorStatus,
@@ -51,6 +52,8 @@ const LENSES: { deviceType: string; label: string }[] = [
 ];
 /** RM LiDAR app: one fixed camera (picture + depth), so no lens, 60 fps or stabilisation buttons. */
 const LIDAR_APP = isLidarApp();
+/** RM LiDAR Wide app: 0.5x picture, LiDAR depth inside the dashed frame. */
+const LIDAR_WIDE_APP = isLidarWideApp();
 const DEFAULT_LENS = 'AVCaptureDeviceTypeBuiltInWideAngleCamera';
 /** Button text for the stabilisation the camera really uses (it can fall back to a weaker mode by itself). */
 const STEADY_LABEL: Record<string, string> = {
@@ -290,7 +293,7 @@ export default function InspectScreen() {
       : l.error || !l.on
         ? { text: `LiDAR off: ${l.error ?? 'not started'}`, dot: color.danger }
         : {
-            text: `LiDAR ${l.fps.toFixed(0)}/s · ${l.centreM > 0 ? `centre ${l.centreM.toFixed(1)} m` : 'no reading in the middle'}`,
+            text: `${LIDAR_WIDE_APP ? (l.wide ? '0.5× + ' : '1× + ') : ''}LiDAR ${l.fps.toFixed(0)}/s · ${l.centreM > 0 ? `centre ${l.centreM.toFixed(1)} m` : 'no reading in the middle'}`,
             dot: l.fps >= 5 && l.valid >= 0.2 ? color.ok : color.accent,
           };
 
@@ -343,7 +346,7 @@ export default function InspectScreen() {
     top: '42%' as const,
     bottom: bottom + (inspecting ? 92 : 52),
   };
-  const lensLabel = LIDAR_APP ? 'LiDAR' : LENSES.find((l) => l.deviceType === lens)?.label ?? '1×';
+  const lensLabel = LIDAR_WIDE_APP && l?.wide ? '0.5× + LiDAR' : LIDAR_APP ? 'LiDAR' : LENSES.find((l) => l.deviceType === lens)?.label ?? '1×';
   const stage = {
     width: window.height,
     height: window.width,
@@ -419,6 +422,9 @@ export default function InspectScreen() {
               <GpsChip gps={gps} />
               <Chip symbol="cpu" text={modelChip.text} dot={modelChip.dot} />
               {lidarChip ? <Chip symbol="ruler" text={lidarChip.text} dot={lidarChip.dot} /> : null}
+              {LIDAR_WIDE_APP && l?.wideError ? (
+                <Chip symbol="exclamationmark.triangle" text={`0.5× off, using 1×: ${l.wideError}`} dot={color.danger} />
+              ) : null}
               <Chip
                 symbol={vehicle ? VEHICLE_SYMBOL[vehicle.vehicle] : 'questionmark'}
                 text={`${vehicle?.name ?? 'No vehicle set'}${vehicle && !isCalibrated(vehicle) ? (LIDAR_APP ? ' · not calibrated' : ' · not calibrated, no sizes') : ''}`}

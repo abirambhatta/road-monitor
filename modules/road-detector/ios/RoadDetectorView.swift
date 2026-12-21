@@ -20,12 +20,17 @@ import UIKit
 ///
 /// LiDAR app ("RM LiDAR", Info.plist key RMLidarDepth): the same session uses the LiDAR depth camera, which gives
 /// the normal picture plus a depth map of the same view, so the model and the depth run together (no ARKit).
+///
+/// Wide LiDAR app ("RM LiDAR Wide", also RMLidarWide): two cameras run at once in an AVCaptureMultiCamSession. The
+/// model and the video use the 0.5x camera; the LiDAR camera gives only depth, and `LensMatch` finds each box in the
+/// depth map. If the phone cannot run the pair, the app works like RM LiDAR (1x) and shows the reason.
 final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDepthDataOutputDelegate {
   let onStatus = EventDispatcher()
   let onExportProgress = EventDispatcher()
   let onRecordingFinished = EventDispatcher()
 
-  private let session = AVCaptureSession()
+  /// Replaced once at most: when the two-camera session of the wide app cannot run. sessionQueue after init.
+  private var session: AVCaptureSession
   private let sessionQueue = DispatchQueue(label: "road-detector.session")
   private let captureQueue = DispatchQueue(label: "road-detector.capture")
   // One model request is shared by all views, so all views share one inference queue.
@@ -66,7 +71,17 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private let depthQueue = DispatchQueue(label: "road-detector.depth")
   /// LiDAR readings of each tracked pothole, by object id. inferenceQueue.
   private var depthTracks: [Int: DepthTrack] = [:]
+  /// Set at build time (APP_VARIANT=lidarwide): the 0.5x camera and the LiDAR together.
+  static let wideApp = lidarApp && (Bundle.main.object(forInfoDictionaryKey: "RMLidarWide") as? Bool ?? false)
   // Guarded by `lock`:
+  private var wideOnValue = false         // the picture comes from the 0.5x camera, the depth from the LiDAR camera
+  private var wideError: String?
+  private var lensMatch: LensMatch?       // where a 0.5x box lies in the depth map; nil until the first frame
+  private var lensPose: LensMatch?        // R and t between the lenses (camera matrix not filled in yet)
+  private var lensPoseSource = ""
+  private var wideIntrinsics = ""         // where the 0.5x camera matrix came from
+  private var depthFovDeg = 0.0           // field of view of the LiDAR camera's format in the wide app
+  private var lidarArea: CGRect?          // the part of the picture the LiDAR sees (0-1), drawn as a dashed frame
   private var lidarOnValue = false        // the depth camera is the session's input
   private var lidarError: String?
   private var lidarFormat = ""
@@ -127,7 +142,13 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private var potholeCount = 0      // main thread copy of stabiliser.potholeCount
 
   required init(appContext: AppContext? = nil) {
-    previewLayer = AVCaptureVideoPreviewLayer(session: session)
+    if RoadDetectorView.wideApp, AVCaptureMultiCamSession.isMultiCamSupported {
+      session = AVCaptureMultiCamSession()
+      previewLayer = AVCaptureVideoPreviewLayer(sessionWithNoConnection: session)
+    } else {
+      session = AVCaptureSession()
+      previewLayer = AVCaptureVideoPreviewLayer(session: session)
+    }
     super.init(appContext: appContext)
     backgroundColor = .black
     previewLayer.videoGravity = .resizeAspectFill
@@ -138,6 +159,10 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     layer.addSublayer(overlay)
     NotificationCenter.default.addObserver(self, selector: #selector(thermalChanged),
                                            name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+    if RoadDetectorView.wideApp {
+      NotificationCenter.default.addObserver(self, selector: #selector(sessionFailed(_:)),
+                                             name: AVCaptureSession.runtimeErrorNotification, object: nil)
+    }
     // Load the model off the main thread (the first load can take a second or more).
     DispatchQueue.global(qos: .userInitiated).async { _ = RoadDetectorView.loadDetector() }
   }
@@ -235,8 +260,17 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
 
   /// sessionQueue: the horizontal field of view of the active camera format (for pothole sizes).
   private func refreshFov() {
-    let f = Double(videoInput?.device.activeFormat.videoFieldOfView ?? 0)
+    let f = RoadDetectorView.fieldOfView(of: videoInput?.device)
     lock.lock(); fovDegValue = f; lock.unlock()
+  }
+
+  /// Horizontal field of view of the picture as delivered. iOS straightens the 0.5x picture by default, which makes
+  /// its view narrower than `videoFieldOfView` says; the 1x camera has no such correction (both values are equal).
+  private static func fieldOfView(of dev: AVCaptureDevice?) -> Double {
+    guard let dev else { return 0 }
+    let f = dev.activeFormat
+    return Double(dev.isGeometricDistortionCorrectionSupported && dev.isGeometricDistortionCorrectionEnabled
+      ? f.geometricDistortionCorrectedVideoFieldOfView : f.videoFieldOfView)
   }
 
   /// Size of a pothole box with the current calibration and tilt; nil when not calibrated or no tilt yet.
@@ -298,6 +332,17 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
 
   /// sessionQueue
   private func configure() {
+    if RoadDetectorView.wideApp {
+      if session is AVCaptureMultiCamSession {
+        guard let why = configureWide() else {
+          finishConfigure()
+          return
+        }
+        leaveMultiCam(why)
+      } else {
+        lock.lock(); wideError = "This phone cannot run two cameras at once"; lock.unlock()
+      }
+    }
     session.beginConfiguration()
     let lidar = RoadDetectorView.lidarApp && addLidarInput()
     if !lidar {
@@ -313,6 +358,11 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
     if lidar { addDepthOutput() }
     session.commitConfiguration()
+    finishConfigure()
+  }
+
+  /// sessionQueue
+  private func finishConfigure() {
     applyFrameRate()       // after commit: the camera format chosen by the preset is active only then
     applyStabilization()   // after the frame rate, which may switch the camera format
     applyFocus()
@@ -320,11 +370,181 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     DispatchQueue.main.async { self.applyPreviewRotation() }
   }
 
+  /// The 0.5x camera for the picture and the LiDAR camera for depth only, side by side. Returns the reason when this
+  /// phone cannot do it, nil when it works. Connections are made by hand, as a two-camera session needs. sessionQueue.
+  private func configureWide() -> String? {
+    guard let multi = session as? AVCaptureMultiCamSession else { return "No two-camera session" }
+    guard let wide = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back) else {
+      return "No 0.5x camera"
+    }
+    guard let lidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) else {
+      return "No LiDAR camera"
+    }
+    let sets = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInUltraWideCamera, .builtInLiDARDepthCamera],
+                                                mediaType: .video, position: .back).supportedMultiCamDeviceSets
+    let pair: Set<String> = [wide.uniqueID, lidar.uniqueID]
+    guard sets.contains(where: { pair.isSubset(of: Set($0.map(\.uniqueID))) }) else {
+      return "iOS does not allow 0.5x and LiDAR together on this phone"
+    }
+
+    let want = CMTime(value: 1, timescale: 30)
+    func size(_ f: AVCaptureDevice.Format) -> CMVideoDimensions { CMVideoFormatDescriptionGetDimensions(f.formatDescription) }
+    func usable(_ f: AVCaptureDevice.Format) -> Bool {
+      f.isMultiCamSupported
+        && CMFormatDescriptionGetMediaSubType(f.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        && f.videoSupportedFrameRateRanges.contains { $0.minFrameDuration <= want && $0.maxFrameDuration >= want }
+    }
+    let wideFormats = wide.formats.filter { usable($0) && size($0).width == 1920 && size($0).height == 1080 }
+    guard let wideFormat = wideFormats.first(where: { !$0.isVideoBinned }) ?? wideFormats.first else {
+      return "No 1080p two-camera format on the 0.5x camera"
+    }
+    // The LiDAR camera's own picture is not used: take the tallest view (4:3 before 16:9), then the smallest picture.
+    let lidarFormats = lidar.formats.filter { usable($0) && !$0.supportedDepthDataFormats.isEmpty && size($0).width >= 640 }
+    func rank(_ f: AVCaptureDevice.Format) -> (Double, Int32) {
+      (Double(size(f).width) / Double(max(1, size(f).height)), size(f).width)
+    }
+    guard let lidarFormat = lidarFormats.min(by: { rank($0) < rank($1) }) else {
+      return "No two-camera format with depth on the LiDAR camera"
+    }
+    let depths = lidarFormat.supportedDepthDataFormats
+    let sixteen = depths.filter { CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_DepthFloat16 }
+    guard let depth = (sixteen.isEmpty ? depths : sixteen).max(by: { size($0).width < size($1).width }) else {
+      return "No depth format"
+    }
+    // Formats first: a two-camera session only accepts an input whose format allows it.
+    for (dev, format) in [(wide, wideFormat), (lidar, lidarFormat)] {
+      guard (try? dev.lockForConfiguration()) != nil else { return "A camera is locked by another app" }
+      dev.activeFormat = format
+      if dev === lidar { dev.activeDepthDataFormat = depth }
+      dev.activeVideoMinFrameDuration = want
+      dev.activeVideoMaxFrameDuration = want
+      dev.unlockForConfiguration()
+    }
+
+    multi.beginConfiguration()
+    let failure = connectWide(multi, wide: wide, lidar: lidar)
+    multi.commitConfiguration()
+    if let failure { return failure }
+    // Above 1.0 iOS refuses to start the session.
+    guard multi.hardwareCost <= 1 else { return String(format: "Too heavy for this phone (cost %.2f)", multi.hardwareCost) }
+
+    let pose = RoadDetectorView.lensPose(wide: wide)
+    let v = size(wideFormat), l = size(lidarFormat), d = size(depth)
+    lock.lock()
+    wideOnValue = true
+    wideError = nil
+    lidarOnValue = true
+    lidarError = nil
+    lensPose = pose.match
+    lensPoseSource = pose.source
+    depthFovDeg = Double(lidarFormat.videoFieldOfView)
+    self.lidarFormat = "0.5x \(v.width)x\(v.height) + LiDAR \(l.width)x\(l.height), depth \(d.width)x\(d.height), "
+      + String(format: "cost %.2f", multi.hardwareCost)
+    lock.unlock()
+    return nil
+  }
+
+  /// Inside begin/commit of the two-camera session. Returns what could not be connected.
+  private func connectWide(_ multi: AVCaptureMultiCamSession, wide: AVCaptureDevice, lidar: AVCaptureDevice) -> String? {
+    guard let wideInput = try? AVCaptureDeviceInput(device: wide), multi.canAddInput(wideInput) else {
+      return "The 0.5x camera could not be added"
+    }
+    multi.addInputWithNoConnections(wideInput)
+    guard let lidarInput = try? AVCaptureDeviceInput(device: lidar), multi.canAddInput(lidarInput) else {
+      return "The LiDAR camera could not be added next to the 0.5x camera"
+    }
+    multi.addInputWithNoConnections(lidarInput)
+    guard let picturePort = wideInput.ports.first(where: { $0.mediaType == .video }),
+          let depthPort = lidarInput.ports.first(where: { $0.mediaType == .depthData }) else {
+      return "A camera gives no picture or no depth"
+    }
+
+    videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+    videoOutput.alwaysDiscardsLateVideoFrames = true
+    videoOutput.setSampleBufferDelegate(self, queue: captureQueue)
+    guard multi.canAddOutput(videoOutput) else { return "Video output refused" }
+    multi.addOutputWithNoConnections(videoOutput)
+    let picture = AVCaptureConnection(inputPorts: [picturePort], output: videoOutput)
+    guard multi.canAddConnection(picture) else { return "0.5x picture refused" }
+    multi.addConnection(picture)
+    // The camera matrix of each 0.5x frame, for matching boxes to the depth map.
+    if picture.isCameraIntrinsicMatrixDeliverySupported { picture.isCameraIntrinsicMatrixDeliveryEnabled = true }
+
+    // Unfiltered, as in addDepthOutput: filtering would smooth over the pothole.
+    guard multi.canAddOutput(depthOutput) else { return "Depth output refused" }
+    multi.addOutputWithNoConnections(depthOutput)
+    depthOutput.isFilteringEnabled = false
+    depthOutput.alwaysDiscardsLateDepthData = true
+    depthOutput.setDelegate(self, callbackQueue: depthQueue)
+    let depth = AVCaptureConnection(inputPorts: [depthPort], output: depthOutput)
+    guard multi.canAddConnection(depth) else { return "LiDAR depth refused" }
+    multi.addConnection(depth)
+
+    // Only seen until the first checked frame arrives, so the app also works without it.
+    let preview = AVCaptureConnection(inputPort: picturePort, videoPreviewLayer: previewLayer)
+    if multi.canAddConnection(preview) { multi.addConnection(preview) }
+    videoInput = wideInput
+    return nil
+  }
+
+  /// Empties the two-camera session and goes on with a normal one, so the app still works at 1x. sessionQueue.
+  private func leaveMultiCam(_ why: String) {
+    let old = session
+    old.beginConfiguration()
+    old.connections.forEach { old.removeConnection($0) }
+    old.outputs.forEach { old.removeOutput($0) }
+    old.inputs.forEach { old.removeInput($0) }
+    old.commitConfiguration()
+    videoInput = nil
+    let fresh = AVCaptureSession()
+    session = fresh
+    lock.lock(); wideOnValue = false; wideError = why; lock.unlock()
+    DispatchQueue.main.async {
+      self.previewLayer.session = fresh
+      self.applyPreviewRotation()
+    }
+  }
+
+  /// How the 0.5x lens sits relative to the 1x lens (the one the depth map belongs to), from the factory calibration:
+  /// X_wide = R · X_1x + t. Without it the lenses are taken as parallel and at the same spot (about 2 cm wrong).
+  private static func lensPose(wide: AVCaptureDevice) -> (match: LensMatch, source: String) {
+    var m = LensMatch(fx: 0, fy: 0, cx: 0, cy: 0, width: 0, height: 0)
+    guard let main = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+          let data = AVCaptureDevice.extrinsicMatrix(from: main, to: wide),
+          data.count >= MemoryLayout<matrix_float4x3>.size else { return (m, "not given, lenses taken as parallel") }
+    let e = data.withUnsafeBytes { $0.loadUnaligned(as: matrix_float4x3.self) }
+    func col(_ c: SIMD3<Float>) -> SIMD3<Double> { SIMD3(Double(c.x), Double(c.y), Double(c.z)) }
+    let r0 = col(e.columns.0), r1 = col(e.columns.1), r2 = col(e.columns.2), t = col(e.columns.3) / 1000
+    let shift = (t * t).sum().squareRoot()
+    // Two lenses on one phone back point the same way and are a few centimetres apart at most.
+    guard r0.x > 0.95, r1.y > 0.95, r2.z > 0.95, shift < 0.06 else {
+      return (m, String(format: "not believable (%.0f mm apart), lenses taken as parallel", shift * 1000))
+    }
+    m.r0 = r0; m.r1 = r1; m.r2 = r2; m.t = t
+    return (m, String(format: "factory calibration, %.1f mm apart", shift * 1000))
+  }
+
+  @objc private func sessionFailed(_ note: Notification) {
+    let why = (note.userInfo?[AVCaptureSessionErrorKey] as? NSError)?.localizedDescription ?? "unknown"
+    sessionQueue.async {
+      guard (note.object as? AVCaptureSession) === self.session else { return }
+      self.lock.lock(); self.lidarError = "Camera stopped: \(why)"; self.lock.unlock()
+      DispatchQueue.main.async { self.emitStatus(force: true) }
+    }
+  }
+
+  private var wideOn: Bool {
+    lock.lock(); defer { lock.unlock() }; return wideOnValue
+  }
+
   private var lidarOn: Bool {
     lock.lock(); defer { lock.unlock() }; return lidarOnValue
   }
 
-  private var lensInUse: String { lidarOn ? RoadDetectorView.lidarType : lensType }
+  private var lensInUse: String {
+    if wideOn { return AVCaptureDevice.DeviceType.builtInUltraWideCamera.rawValue }
+    return lidarOn ? RoadDetectorView.lidarType : lensType
+  }
 
   private func lidarFailed(_ why: String) {
     lock.lock(); lidarOnValue = false; lidarError = why; lock.unlock()
@@ -529,6 +749,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       let dims = CMVideoFormatDescriptionGetDimensions(fd)
       let fs = CGSize(width: Int(dims.width), height: Int(dims.height))
       lock.lock(); frameSize = fs; lock.unlock()
+      if wideOn { updateLensMatch(sampleBuffer, size: fs) }
     }
     let pb = CMSampleBufferGetImageBuffer(sampleBuffer)
     let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
@@ -554,6 +775,33 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     if let start { run(start) }
   }
 
+  /// captureQueue, wide app. The 0.5x camera matrix: from the frame itself, otherwise from the field of view.
+  private func updateLensMatch(_ sb: CMSampleBuffer, size: CGSize) {
+    lock.lock(); let pose = lensPose, fov = fovDegValue; lock.unlock()
+    guard var m = pose else { return }
+    m.width = Double(size.width)
+    m.height = Double(size.height)
+    var source = "field of view"
+    if let data = CMGetAttachment(sb, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
+                                  attachmentModeOut: nil) as? Data, data.count >= MemoryLayout<matrix_float3x3>.size {
+      let k = data.withUnsafeBytes { $0.loadUnaligned(as: matrix_float3x3.self) }
+      m.fx = Double(k.columns.0.x)
+      m.fy = Double(k.columns.1.y)
+      m.cx = Double(k.columns.2.x)
+      m.cy = Double(k.columns.2.y)
+      source = "frame"
+    }
+    if m.fx <= 1 || m.fy <= 1 {
+      guard fov > 1 else { return }
+      m.fx = m.width / 2 / tan(fov * .pi / 360)
+      m.fy = m.fx
+      m.cx = m.width / 2
+      m.cy = m.height / 2
+      source = "field of view"
+    }
+    lock.lock(); lensMatch = m; wideIntrinsics = source; lock.unlock()
+  }
+
   /// depthQueue. Copies the depth map (about 0.06 million values) so AVFoundation can reuse its buffer.
   func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput depthData: AVDepthData, timestamp: CMTime,
                        connection: AVCaptureConnection) {
@@ -572,7 +820,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       values.append(contentsOf: UnsafeBufferPointer(start: row, count: w))
     }
     // Camera matrix in depth pixels: from the depth data itself, otherwise from the format's field of view.
-    lock.lock(); let fov = fovDegValue; lock.unlock()
+    lock.lock(); let fov = wideOnValue ? depthFovDeg : fovDegValue, match = lensMatch; lock.unlock()
     var fx = 0.0, fy = 0.0, cx = Double(w) / 2, cy = Double(h) / 2
     var source = "field of view"
     if let c = data.cameraCalibrationData {
@@ -596,7 +844,9 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     let centre = Double(values[(h / 2) * w + w / 2])
     var valid = 0
     for v in values where v.isFinite && v > 0 { valid += 1 }
+    let seen = match?.area(of: frame)
     lock.lock()
+    lidarArea = seen
     depthFrames.append(frame)
     if depthFrames.count > 12 { depthFrames.removeFirst(depthFrames.count - 12) }
     depthCount += 1
@@ -618,6 +868,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private func measureDepth(_ dets: [Detection], steady: [Detection], at t: Double) -> [String] {
     guard lidarOn else { return [] }
     let frame = depthFrame(at: t), ids = stabiliser.lastTrackIds
+    lock.lock(); let wide = wideOnValue, match = lensMatch; lock.unlock()
     var seen: [(rect: CGRect, text: String)] = []
     for (i, d) in dets.enumerated() where d.name == "pothole" && i < ids.count && ids[i] > 0 {
       guard let frame else {
@@ -625,11 +876,22 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
         seen.append((d.rect, " · no depth map"))
         continue
       }
-      let e = 0.01, r = d.rect
-      let cut = r.minX < e || r.minY < e || r.maxX > 1 - e || r.maxY > 1 - e
+      let e = 0.01
+      func atEdge(_ b: CGRect) -> Bool { b.minX < e || b.minY < e || b.maxX > 1 - e || b.maxY > 1 - e }
+      var r = d.rect
+      let cut = atEdge(r)
+      if wide {
+        // The box is in the 0.5x picture; the LiDAR sees only its middle part.
+        guard let inDepth = match?.toDepth(r, in: frame), !atEdge(inDepth) else {
+          depthTracks[ids[i], default: DepthTrack()].missed("outside the LiDAR view", at: t)
+          seen.append((d.rect, " · outside LiDAR"))
+          continue
+        }
+        r = inDepth
+      }
       let m = PotholeDepth.measure(rect: r, in: frame)
       depthTracks[ids[i], default: DepthTrack()].add(m, frame: frame, rect: r, cut: cut, at: t)
-      seen.append((r, m.usable ? String(format: " · %.0f cm deep · %.1f m", m.maxCm, m.distanceM)
+      seen.append((d.rect, m.usable ? String(format: " · %.0f cm deep · %.1f m", m.maxCm, m.distanceM)
                                : m.issue.hasPrefix("no dip") ? " · no dip" : " · depth ?"))
     }
     depthTracks = depthTracks.filter { t - $0.value.lastSeen < 10 }
@@ -794,6 +1056,16 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     overlay.sublayers?.forEach { $0.removeFromSuperlayer() }
+    lock.lock(); let lidarArea = wideOnValue ? self.lidarArea : nil; lock.unlock()
+    if let lidarArea {
+      let frame = CAShapeLayer()
+      frame.path = UIBezierPath(rect: screenRect(lidarArea)).cgPath
+      frame.strokeColor = UIColor.white.withAlphaComponent(0.7).cgColor
+      frame.fillColor = UIColor.clear.cgColor
+      frame.lineWidth = 1.5
+      frame.lineDashPattern = [6, 5]
+      overlay.addSublayer(frame)
+    }
     if showBoxes {
       for (i, d) in dets.enumerated() {
         // Boxes are in the frame's own coordinates; mapped onto the frame shown (or the live preview).
@@ -887,6 +1159,10 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
         "centreM": (depthCentreM * 100).rounded() / 100, "valid": (depthValid * 100).rounded() / 100,
       ]
       if let e = lidarError { l["error"] = e }
+      if RoadDetectorView.wideApp {
+        l["wide"] = wideOnValue
+        if let e = wideError { l["wideError"] = e }
+      }
       lock.unlock()
       payload["lidar"] = l
     }
@@ -920,7 +1196,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       minTilt = min(minTilt, a.tiltDown); maxTilt = max(maxTilt, a.tiltDown)
       mlock.unlock()
     }
-    let (fov, lens, stab) = (sessionQueue.sync { Double(videoInput?.device.activeFormat.videoFieldOfView ?? 0) },
+    let (fov, lens, stab) = (sessionQueue.sync { RoadDetectorView.fieldOfView(of: videoInput?.device) },
                              lensInUse, stabilizationName)
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
       m.stop()
@@ -933,7 +1209,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       self.lock.lock()
       self.snapshotWaiter = { sb, flip in
         self.sessionQueue.async {
-          if let c = self.videoOutput.connection(with: .video), c.isCameraIntrinsicMatrixDeliveryEnabled {
+          // The wide app needs the matrix with every frame.
+          if !self.wideOn, let c = self.videoOutput.connection(with: .video), c.isCameraIntrinsicMatrixDeliveryEnabled {
             c.isCameraIntrinsicMatrixDeliveryEnabled = false
           }
         }
@@ -993,11 +1270,11 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     let (fps, fov): (Double, Double) = sessionQueue.sync {
       guard let dev = videoInput?.device else { return (0, 0) }
       let s = CMTimeGetSeconds(dev.activeVideoMinFrameDuration)
-      return (s > 0 ? (1 / s).rounded() : 0, Double(dev.activeFormat.videoFieldOfView))
+      return (s > 0 ? (1 / s).rounded() : 0, RoadDetectorView.fieldOfView(of: dev))
     }
     var meta: [String: Any] = [
       "frame_rate": fps,
-      // Horizontal field of view of the format in use, as iOS reports it (degrees, before any stabilisation crop).
+      // Horizontal field of view of the picture (degrees, after lens correction, before any stabilisation crop).
       "field_of_view_deg": (fov * 100).rounded() / 100,
       "lens": lensInUse,
       "model": RoadDetectorView.peekDetector()?.modelName ?? "loading",
@@ -1012,6 +1289,18 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       meta["app"] = "RM LiDAR"
       meta["lidar"] = ["on": lidarOnValue, "format": lidarFormat, "camera_matrix": depthIntrinsics,
                        "filtering": false, "error": lidarError ?? ""] as [String: Any]
+      if RoadDetectorView.wideApp {
+        meta["app"] = "RM LiDAR Wide"
+        var w: [String: Any] = ["on": wideOnValue, "error": wideError ?? "", "lens_pose": lensPoseSource,
+                                "camera_matrix": wideIntrinsics]
+        if let m = lensMatch {
+          w["fx"] = m.fx; w["fy"] = m.fy; w["cx"] = m.cx; w["cy"] = m.cy
+          w["r_columns"] = [m.r0, m.r1, m.r2].map { [$0.x, $0.y, $0.z] }
+          w["t_m"] = [m.t.x, m.t.y, m.t.z]
+        }
+        if let a = lidarArea { w["lidar_area"] = [a.minX, a.minY, a.maxX, a.maxY].map { Double($0) } }
+        meta["wide"] = w
+      }
       lock.unlock()
     }
     if let json = rideInfoJSON, let data = json.data(using: .utf8),
