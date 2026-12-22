@@ -3,7 +3,10 @@ import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Group, Row, ui, useContentStyle } from '../../components/ui';
-import { useRideDays } from '../../state/rides';
+import { isUnsure } from '../../domain/priority';
+import { formatKg, formatLitres, repairFor } from '../../domain/repair';
+import { useRideDays, useRideDetails } from '../../state/rides';
+import { updateSetup, useSetup } from '../../state/setup';
 import { color, font, radius, space, type } from '../../theme';
 
 const MATERIALS = ['Cold-mix asphalt', 'Hot-mix asphalt', 'Aggregate / base'] as const;
@@ -16,13 +19,16 @@ const num = (s: string) => {
 
 /**
  * Material required to fill a pothole: volume × density, plus an allowance for compaction and waste
- * (project brief §5.8). The app cannot measure size or depth yet, so they are typed in (e.g. from a
- * tape measure), and the density and allowance must come from the material's specification. Nothing
+ * (project brief §5.8). The calculator takes sizes typed in from a tape measure; the chosen mix is also used
+ * for the potholes the app measured itself. The density and allowance must come from the material's specification. Nothing
  * is filled in for the user.
  */
 export default function MaterialsScreen() {
   const content = useContentStyle();
-  const { rides } = useRideDays();
+  const { mix } = useSetup();
+  const { day, dayRides } = useRideDays();
+  const { details } = useRideDetails(dayRides);
+  const [source, setSource] = useState('');
   const [material, setMaterial] = useState<(typeof MATERIALS)[number]>(MATERIALS[0]);
   const [lengthCm, setLength] = useState('');
   const [widthCm, setWidth] = useState('');
@@ -36,7 +42,13 @@ export default function MaterialsScreen() {
   const placedM3 = volumeM3 != null ? volumeM3 * (1 + (x ?? 0) / 100) : null;
   const massKg = placedM3 != null && rho != null ? placedM3 * rho : null;
 
-  const found = (rides ?? []).reduce((n, r) => n + r.potholes, 0);
+  // The latest day with rides; records seen only briefly are left out.
+  const potholes = dayRides.flatMap((r) => details?.[r.folder]?.potholes ?? []).filter((p) => !isUnsure(p));
+  const repairs = potholes.map((p) => repairFor(p, mix)).filter((r) => r != null);
+  const litres = repairs.reduce((n, r) => n + r.volumeL, 0);
+  const applyMix = () => {
+    if (rho != null && rho > 0) updateSetup((s) => ({ ...s, mix: { name: material, densityKgM3: rho, source: source.trim() } }));
+  };
 
   return (
     <ScrollView
@@ -81,14 +93,39 @@ export default function MaterialsScreen() {
       >
         <Field label="Compacted density" unit="kg/m³" value={density} onChange={setDensity} placeholder="from spec" />
         <Field label="Compaction + waste" unit="%" value={extraPct} onChange={setExtra} placeholder="from spec" />
+        <View style={styles.field}>
+          <Text style={styles.fieldLabel}>Source</Text>
+          <TextInput
+            value={source}
+            onChangeText={setSource}
+            placeholder="data sheet, supplier, date"
+            placeholderTextColor={color.textFaint}
+            style={[styles.input, styles.source]}
+            returnKeyType="done"
+            accessibilityLabel="Where the density comes from"
+          />
+        </View>
+        <Row
+          icon="checkmark.circle"
+          iconTint={rho ? color.accent : color.textFaint}
+          label="Use this mix for my potholes"
+          detail={mix ? `Now: ${mix.name}, ${mix.densityKgM3} kg/m³${mix.source ? `, ${mix.source}` : ''}` : 'None set yet: enter the density first'}
+          onPress={rho ? applyMix : undefined}
+        />
       </Group>
 
       <Group
-        title="From your rides"
-        footer="Automatic size and depth (from the calibrated camera and a slow LiDAR pass) are later steps. Costs come after sourced, dated prices are added."
+        title={day ? `Potholes of ${day}` : 'From your rides'}
+        footer="Estimate from the camera size and the video depth, not checked with a tape yet. Potholes without both are not in the total, and waste is not added."
       >
-        <Row label="Potholes found" value={String(found)} />
-        <Row label="With a measured size" value="0" detail="Measuring is not built yet" />
+        <Row label="Potholes found" value={String(potholes.length)} />
+        <Row label="With size and depth" value={String(repairs.length)} />
+        <Row label="Volume to fill" value={repairs.length ? formatLitres(litres) : '—'} />
+        <Row
+          label={mix?.name ?? 'Material'}
+          value={repairs.length && mix ? formatKg((litres * mix.densityKgM3) / 1000) : '—'}
+          detail={mix ? undefined : 'Set the mix above to get kg'}
+        />
       </Group>
 
       <Group
@@ -153,6 +190,7 @@ const styles = StyleSheet.create({
     color: color.text,
     paddingVertical: space.sm,
   },
+  source: { flex: 2, fontFamily: undefined, fontSize: 15 },
   unit: { ...type.footnote, color: color.textMuted, width: 48 },
   segment: { flexDirection: 'row', backgroundColor: color.surface, borderRadius: radius.md, padding: 3 },
   segItem: { flex: 1, paddingVertical: 8, borderRadius: radius.sm, alignItems: 'center' },

@@ -1110,7 +1110,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       overlay.addSublayer(frame)
     }
     if showBoxes {
-      for (i, d) in dets.enumerated() {
+      // Patches are tracked, so they are not mistaken for potholes, but not shown.
+      for (i, d) in dets.enumerated() where d.name != "patch" {
         // Boxes are in the frame's own coordinates; mapped onto the frame shown (or the live preview).
         let r = screenRect(d.rect)
         let color = BoxedVideoExporter.colors[max(0, min(BoxedVideoExporter.colors.count - 1, d.cls))]

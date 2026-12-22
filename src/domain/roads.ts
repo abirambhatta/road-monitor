@@ -21,6 +21,15 @@ export const ROAD_LABEL: Record<RoadClass | 'unknown', string> = {
 /** Lower = more important (used for priority). */
 export const ROAD_RANK: Record<RoadClass | 'unknown', number> = { main: 0, secondary: 1, local: 2, lane: 3, unknown: 4 };
 
+/** Repair priority from the road type: OSM trunk/primary = High, secondary/tertiary = Medium, the rest = Low. */
+export const ROAD_PRIORITY: Record<RoadClass | 'unknown', 'High' | 'Medium' | 'Low' | 'Unknown'> = {
+  main: 'High',
+  secondary: 'Medium',
+  local: 'Low',
+  lane: 'Low',
+  unknown: 'Unknown',
+};
+
 export const ROAD_COLOR: Record<RoadClass | 'unknown', string> = {
   main: '#E5654B',
   secondary: '#F2B632',

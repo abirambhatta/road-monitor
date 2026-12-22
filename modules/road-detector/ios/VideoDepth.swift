@@ -176,7 +176,9 @@ enum VideoDepth {
   private static func frames(asset: AVAsset, track: AVAssetTrack, from: Double, to: Double, every: Double,
                              keep: Double) throws -> Frames {
     let reader = try AVAssetReader(asset: asset)
-    let start = max(0, from)
+    // potholes.jsonl counts from the first frame, which may not be at 0 in the file.
+    let zero = max(0, CMTimeGetSeconds(track.timeRange.start))
+    let start = max(0, from) + zero, to = to + zero, keep = keep + zero
     reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
                                    end: CMTime(seconds: max(to, start + 0.1), preferredTimescale: 600))
     let output = AVAssetReaderTrackOutput(track: track, outputSettings: [

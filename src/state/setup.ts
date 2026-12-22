@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 
 import { loadSettings, saveSettings } from '../../modules/road-detector';
 import type { MountPosition } from '../domain/types';
+import type { Mix } from '../domain/repair';
 
 /** One vehicle and how the phone is mounted on it. Calibration values are measured, never guessed. */
 export type Vehicle = {
@@ -44,7 +45,12 @@ export type A4Check = {
   fitHeightCm: number | null;
 };
 
-export type Setup = { vehicles: Vehicle[]; activeId: string | null };
+export type Setup = {
+  vehicles: Vehicle[];
+  activeId: string | null;
+  /** Repair mix used for the material estimate; null until the user enters its density. */
+  mix?: Mix | null;
+};
 
 const EMPTY: Setup = { vehicles: [], activeId: null };
 
@@ -63,7 +69,7 @@ async function load() {
     const text = await loadSettings();
     if (text) {
       const parsed = JSON.parse(text) as Partial<Setup>;
-      state = { vehicles: parsed.vehicles ?? [], activeId: parsed.activeId ?? null };
+      state = { vehicles: parsed.vehicles ?? [], activeId: parsed.activeId ?? null, mix: parsed.mix ?? null };
       emit();
     }
   } catch {
@@ -105,6 +111,7 @@ export function updateVehicle(id: string, change: Partial<Vehicle>) {
 export function addVehicle(v: Omit<Vehicle, 'id' | 'heightCm' | 'tiltDownDeg' | 'leanDeg' | 'tiltReadAt'>) {
   const id = `veh-${Date.now().toString(36)}`;
   updateSetup((s) => ({
+    ...s,
     vehicles: [...s.vehicles, { ...v, id, heightCm: null, tiltDownDeg: null, leanDeg: null, tiltReadAt: null }],
     activeId: id,
   }));
@@ -113,7 +120,7 @@ export function addVehicle(v: Omit<Vehicle, 'id' | 'heightCm' | 'tiltDownDeg' | 
 export function removeVehicle(id: string) {
   updateSetup((s) => {
     const vehicles = s.vehicles.filter((v) => v.id !== id);
-    return { vehicles, activeId: s.activeId === id ? (vehicles[0]?.id ?? null) : s.activeId };
+    return { ...s, vehicles, activeId: s.activeId === id ? (vehicles[0]?.id ?? null) : s.activeId };
   });
 }
 

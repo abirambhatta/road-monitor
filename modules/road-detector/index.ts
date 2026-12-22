@@ -272,6 +272,7 @@ type NativeModuleShape = {
   deleteRide(folder: string): Promise<void>;
   loadSettings(): Promise<string | null>;
   saveSettings(json: string): Promise<void>;
+  writeExport?(folder: string, name: string, text: string): Promise<string>;
   readTilt(seconds: number): Promise<TiltReading>;
   makeBoxedVideo(folder: string): Promise<BoxedVideoResult>;
   /** From 22 Dec 2026. */
@@ -344,6 +345,11 @@ export async function deleteRide(folder: string): Promise<void> {
 
 export async function loadSettings(): Promise<string | null> {
   return nativeModule ? nativeModule.loadSettings() : null;
+}
+
+/** Saves an export file in the ride's folder; resolves with its path (null in builds without it). */
+export async function writeExport(folder: string, name: string, text: string): Promise<string | null> {
+  return nativeModule?.writeExport ? nativeModule.writeExport(folder, name, text) : null;
 }
 
 export async function saveSettings(json: string): Promise<void> {

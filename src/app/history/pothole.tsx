@@ -6,8 +6,10 @@ import { readRide, type RideDetail } from '../../../modules/road-detector';
 import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { formatCoord, googleMapsUrl } from '../../domain/format';
 import { isUnsure } from '../../domain/priority';
-import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, roadAt } from '../../domain/roads';
+import { formatKg, formatLitres, repairFor } from '../../domain/repair';
+import { ROAD_COLOR, ROAD_LABEL, ROAD_PRIORITY, ROADS_CREDIT, roadAt } from '../../domain/roads';
 import { dayLabel, rideDay, rideTime, videoTime } from '../../state/rides';
+import { useSetup } from '../../state/setup';
 import { color, radius, space } from '../../theme';
 
 const GPS_METHOD: Record<string, string> = {
@@ -20,6 +22,7 @@ const GPS_METHOD: Record<string, string> = {
 export default function PotholeDetail() {
   const { folder, id } = useLocalSearchParams<{ folder: string; id: string }>();
   const content = useContentStyle();
+  const { mix } = useSetup();
   const [loaded, setLoaded] = useState<{ folder: string; ride: RideDetail | null; error?: string } | null>(null);
 
   useEffect(() => {
@@ -50,6 +53,7 @@ export default function PotholeDetail() {
 
   const placed = p.lat != null && p.lon != null;
   const where = placed ? { latitude: p.lat as number, longitude: p.lon as number } : null;
+  const repair = repairFor(p, mix);
   const road = where ? roadAt(where.latitude, where.longitude, p.course_deg) : null;
 
   return (
@@ -85,6 +89,11 @@ export default function PotholeDetail() {
         title="Where"
         footer={`The position is where the phone was when it had its closest view, not the pothole itself. The pothole is a few metres ahead; the calibrated offset comes in a later step. ${ROADS_CREDIT}.`}
       >
+        <Row
+          label="Repair priority"
+          value={ROAD_PRIORITY[road?.cls ?? 'unknown']}
+          detail="From the road type only: main roads High, secondary Medium, local roads and lanes Low"
+        />
         {road ? (
           <Row
             label={road.name ?? ROAD_LABEL[road.cls]}
@@ -150,6 +159,24 @@ export default function PotholeDetail() {
             />
           </Group>
         )
+      ) : null}
+
+      {repair ? (
+        <Group
+          title="Repair material (estimate)"
+          footer="Area from the camera × typical depth from the video × compacted density. The typical depth is read in the middle of the hole, so this is more likely too much than too little. Waste is not added."
+        >
+          <Row label="Volume" value={formatLitres(repair.volumeL)} />
+          <Row
+            label={mix?.name ?? 'Material'}
+            value={repair.massKg != null ? formatKg(repair.massKg) : '—'}
+            detail={
+              repair.massKg != null && mix
+                ? `${mix.densityKgM3} kg/m³${mix.source ? `, ${mix.source}` : ', source not noted'}`
+                : 'Enter the density of the mix on the Materials tab'
+            }
+          />
+        </Group>
       ) : null}
 
       {p.lidar ? (

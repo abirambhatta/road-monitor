@@ -92,7 +92,7 @@ enum BoxedVideoExporter {
     return raw.map { (f: Frame) -> Frame in
       let dets = f.boxes.map { Detection(cls: $0.cls, conf: Float($0.conf), rect: $0.rect) }
       let shown = stab.update(dets, time: f.t)
-      return Frame(t: f.t, boxes: shown.map { (cls: $0.cls, conf: Double($0.conf), rect: $0.rect) })
+      return Frame(t: f.t, boxes: shown.filter { $0.name != "patch" }.map { (cls: $0.cls, conf: Double($0.conf), rect: $0.rect) })
     }
   }
 

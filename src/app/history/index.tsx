@@ -2,7 +2,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Share, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import {
   addBoxedVideoProgressListener,
@@ -10,13 +10,17 @@ import {
   deleteRide,
   makeBoxedVideo,
   measureDepths,
+  writeExport,
   type PotholeRecord,
   type RideSummary,
 } from '../../../modules/road-detector';
 import { DayPicker } from '../../components/DayPicker';
 import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { isUnsure, rankPotholes } from '../../domain/priority';
-import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, type RoadMatch } from '../../domain/roads';
+import { toCsv, toGeoJson } from '../../domain/export';
+import { formatKg, repairFor } from '../../domain/repair';
+import { ROAD_COLOR, ROAD_LABEL, ROAD_PRIORITY, ROADS_CREDIT, type RoadMatch } from '../../domain/roads';
+import { useSetup } from '../../state/setup';
 import {
   formatDistance,
   formatMinutes,
@@ -32,6 +36,7 @@ export default function HistoryScreen() {
   const content = useContentStyle();
   const { rides, days, day, setDay, dayRides, counts, error, reload } = useRideDays();
   const { details } = useRideDetails(dayRides);
+  const { mix } = useSetup();
   const [view, setView] = useState<'rides' | 'priority'>('rides');
   /** Rides whose "seen only briefly" records are unfolded. */
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -108,6 +113,24 @@ export default function HistoryScreen() {
       .catch((e: Error) => Alert.alert('Not measured', e.message))
       .finally(() => setMaking(null));
   };
+
+  const share = async (r: RideSummary, kind: 'csv' | 'geojson') => {
+    const d = details?.[r.folder];
+    if (!d) return;
+    try {
+      const path = await writeExport(r.folder, `potholes_${r.name}.${kind}`, kind === 'csv' ? toCsv(d, mix) : toGeoJson(d, mix));
+      if (path) await Share.share({ url: `file://${encodeURI(path)}` });
+      else Alert.alert('Not exported', 'This build of the app cannot save exports.');
+    } catch (e) {
+      Alert.alert('Not exported', (e as Error).message);
+    }
+  };
+  const exportRide = (r: RideSummary) =>
+    Alert.alert('Export potholes', 'CSV opens in Excel or Sheets. GeoJSON opens in map software and leaves out potholes without GPS.', [
+      { text: 'CSV', onPress: () => void share(r, 'csv') },
+      { text: 'GeoJSON', onPress: () => void share(r, 'geojson') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
 
   const confirmDelete = (r: RideSummary) =>
     Alert.alert(
@@ -226,6 +249,15 @@ export default function HistoryScreen() {
               detail={r.gpsFixes === 0 ? 'No GPS was recorded on this ride' : undefined}
               onPress={() => router.navigate({ pathname: '/map', params: { folder: r.folder, n: String(Date.now()) } })}
             />
+            {d && d.potholes.length > 0 ? (
+              <Row
+                icon="square.and.arrow.up"
+                iconTint={color.info}
+                label="Export potholes"
+                detail="CSV or GeoJSON file with position, priority, size, depth and material"
+                onPress={() => exportRide(r)}
+              />
+            ) : null}
             {r.hasCleanVideo && r.potholes > 0 && r.hasDepths === false ? (
               <Row
                 icon="ruler"
@@ -275,6 +307,8 @@ function PotholeRow({
   rank?: number;
   road?: RoadMatch;
 }) {
+  const { mix } = useSetup();
+  const kg = repairFor(p, mix)?.massKg;
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.pRow, pressed && styles.pressed]}>
       {p.photoPath ? (
@@ -293,7 +327,7 @@ function PotholeRow({
           <View style={styles.road}>
             <View style={[styles.roadDot, { backgroundColor: ROAD_COLOR[road.cls] }]} />
             <Text style={styles.roadText} numberOfLines={1}>
-              {ROAD_LABEL[road.cls]}
+              {ROAD_PRIORITY[road.cls]} · {ROAD_LABEL[road.cls]}
               {road.name ? ` · ${road.name}` : ''}
             </Text>
           </View>
@@ -306,6 +340,7 @@ function PotholeRow({
               ? ' · nearly flat'
               : ` · ≈${Math.round(p.depth.deep_cm)} cm deep`
             : ''}
+          {kg != null ? ` · ≈${formatKg(kg)}` : ''}
         </Text>
       </View>
       <SymbolView name="chevron.right" size={13} tintColor={color.textFaint} weight="semibold" />

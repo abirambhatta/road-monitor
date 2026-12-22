@@ -138,6 +138,17 @@ enum RideStore {
   }
 
   /// A path inside Documents/Rides (and not Rides itself), or an error.
+  /// Writes an export file into the ride's folder and returns its path (the app then opens the share sheet).
+  static func writeExport(_ folder: String, name: String, text: String) throws -> String {
+    let dir = try checked(folder)
+    guard name.range(of: "^[A-Za-z0-9_.-]+\\.(csv|geojson)$", options: .regularExpression) != nil else {
+      throw NSError(domain: "RoadDetector", code: 30, userInfo: [NSLocalizedDescriptionKey: "Not an export file name"])
+    }
+    let url = dir.appendingPathComponent(name)
+    try Data(text.utf8).write(to: url, options: .atomic)
+    return url.path
+  }
+
   static func checked(_ folder: String) throws -> URL {
     let dir = URL(fileURLWithPath: folder).standardizedFileURL
     guard dir.path.hasPrefix(root.standardizedFileURL.path + "/") else {

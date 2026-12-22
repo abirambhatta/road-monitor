@@ -44,6 +44,11 @@ public final class RoadDetectorModule: Module {
       RideStore.loadSettings()
     }
 
+    /// Saves an export (CSV or GeoJSON) in the ride's folder and returns the path.
+    AsyncFunction("writeExport") { (folder: String, name: String, text: String) -> String in
+      try RideStore.writeExport(folder, name: name, text: text)
+    }
+
     AsyncFunction("saveSettings") { (json: String) in
       try RideStore.saveSettings(json)
     }
