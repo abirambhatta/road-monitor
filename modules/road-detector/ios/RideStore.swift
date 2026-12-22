@@ -25,6 +25,7 @@ enum RideStore {
         // Rides recorded before 9 Dec 2026 have no potholes.jsonl.
         "hasPotholeRecords": fm.fileExists(atPath: dir.appendingPathComponent("potholes.jsonl").path),
         "hasCleanVideo": fm.fileExists(atPath: dir.appendingPathComponent("clean.mov").path),
+        "hasDepths": fm.fileExists(atPath: dir.appendingPathComponent(VideoDepth.fileName).path),
         // Builds before v0.12 wrote boxed.mp4 directly, so an interrupted run can have left a broken file.
         "hasBoxedVideo": playable(dir.appendingPathComponent("boxed.mp4")),
       ]
@@ -57,6 +58,10 @@ enum RideStore {
     let dir = try checked(folder)
     let fm = FileManager.default
     let motion = vertical(dir.appendingPathComponent("motion.jsonl"))
+    var depths: [Int: [String: Any]] = [:]
+    for d in lines(dir.appendingPathComponent(VideoDepth.fileName)) {
+      if let id = d["id"] as? Int { depths[id] = d }
+    }
     let potholes: [[String: Any]] = lines(dir.appendingPathComponent("potholes.jsonl")).map { p in
       var p = p
       // Largest up-down jolt from just before the pothole left the picture to 1.2 s after: if the vehicle went
@@ -65,6 +70,7 @@ enum RideStore {
         let w = motion.filter { $0.t >= tl - 0.3 && $0.t <= tl + 1.2 }
         if let m = w.map({ abs($0.v) }).max() { p["bump_g"] = (m * 100).rounded() / 100 }
       }
+      if let id = p["id"] as? Int, let d = depths[id] { p["depth"] = d }
       if let photo = p["photo"] as? String {
         let path = dir.appendingPathComponent(photo).path
         if fm.fileExists(atPath: path) { p["photoPath"] = path }
@@ -132,7 +138,7 @@ enum RideStore {
   }
 
   /// A path inside Documents/Rides (and not Rides itself), or an error.
-  private static func checked(_ folder: String) throws -> URL {
+  static func checked(_ folder: String) throws -> URL {
     let dir = URL(fileURLWithPath: folder).standardizedFileURL
     guard dir.path.hasPrefix(root.standardizedFileURL.path + "/") else {
       throw NSError(domain: "RoadDetector", code: 10, userInfo: [NSLocalizedDescriptionKey: "Not a ride folder"])
@@ -140,12 +146,12 @@ enum RideStore {
     return dir
   }
 
-  private static func object(_ url: URL) -> [String: Any]? {
+  static func object(_ url: URL) -> [String: Any]? {
     guard let data = try? Data(contentsOf: url) else { return nil }
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
   }
 
-  private static func lines(_ url: URL) -> [[String: Any]] {
+  static func lines(_ url: URL) -> [[String: Any]] {
     guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
     return text.split(separator: "\n").compactMap { line in
       (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]

@@ -40,7 +40,9 @@ import Foundation
 /// for each confirmed object labelled pothole, the closest clear view is kept (the largest raw box that does
 /// not touch the frame edge). When the object is forgotten, or on `flushPotholes()`, it is handed out once as
 /// a `Finished` record. `lastTrackIds` gives the object id of each detection in the last update, and
-/// `lastNewBest` the pothole ids whose closest view improved in that frame (so the caller can take a photo).
+/// `lastNewBest` the pothole ids whose closest view improved in that frame (so the caller can measure
+/// its size there). The photo is chosen separately from `lastPotholeViews` (since 2026-12-22): the closest view is
+/// often blurred or cut off, which is bad for a photo but still the best place to measure from.
 final class LabelStabiliser {
   /// One pothole, handed out once when it leaves view (or when the ride stops).
   struct Finished {
@@ -131,6 +133,8 @@ final class LabelStabiliser {
   private var nextId = 1
   private(set) var lastTrackIds: [Int] = []
   private(set) var lastNewBest: [(id: Int, rect: CGRect)] = []
+  /// Every confirmed pothole the model saw in the last update, for choosing its photo.
+  private(set) var lastPotholeViews: [(id: Int, rect: CGRect, conf: Float)] = []
   /// Potholes confirmed this ride (each counted once).
   private(set) var potholeCount = 0
   private var finished: [Finished] = []
@@ -140,6 +144,7 @@ final class LabelStabiliser {
     nextId = 1
     lastTrackIds = []
     lastNewBest = []
+    lastPotholeViews = []
     potholeCount = 0
     finished = []
   }
@@ -170,6 +175,7 @@ final class LabelStabiliser {
     tracks.removeAll { t - $0.last > maxGapS }
     var ids = Array(repeating: 0, count: input.count)
     lastNewBest = []
+    lastPotholeViews = []
     // Ignore the vehicle's own body; `index` maps back to the caller's list for `lastTrackIds`.
     let index = input.indices.filter { !isVehicle(input[$0].rect) }
     let dets = index.map { input[$0] }
@@ -249,6 +255,7 @@ final class LabelStabiliser {
   private func keepView(_ k: inout Track, _ d: Detection, _ t: Double) {
     guard k.confirmed, k.label == potholeClass else { return }
     let r = d.rect
+    lastPotholeViews.append((id: k.id, rect: r, conf: d.conf))
     let area = r.width * r.height
     let clear = r.minX > edgeMargin && r.minY > edgeMargin && r.maxX < 1 - edgeMargin && r.maxY < 1 - edgeMargin
     let better = k.viewT < 0 || (clear && !k.viewClear) ||

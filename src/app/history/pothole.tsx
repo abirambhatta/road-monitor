@@ -5,6 +5,7 @@ import { Image, Linking, ScrollView, StyleSheet, Text, View } from 'react-native
 import { readRide, type RideDetail } from '../../../modules/road-detector';
 import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { formatCoord, googleMapsUrl } from '../../domain/format';
+import { isUnsure } from '../../domain/priority';
 import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, roadAt } from '../../domain/roads';
 import { dayLabel, rideDay, rideTime, videoTime } from '../../state/rides';
 import { color, radius, space } from '../../theme';
@@ -67,7 +68,7 @@ export default function PotholeDetail() {
         <Row label="Ride" value={`${dayLabel(rideDay(ride.name), false)}, ${rideTime(ride.name)}`} />
         <Row label="Time in the video" value={`${videoTime(p.t_first)} – ${videoTime(p.t_last)}`} mono />
         <Row label="Detector confidence" value={`${Math.round(p.conf_best * 100)}%`} detail="Best frame" />
-        <Row label="Seen in" value={`${p.frames_seen} checked frames`} />
+        <Row label="Seen in" value={`${p.frames_seen} checked frames`} detail={isUnsure(p) ? 'Seen only briefly: check the photo, it may not be a pothole' : undefined} />
         {p.bump_g != null ? (
           <Row
             label="Bump just after"
@@ -113,6 +114,43 @@ export default function PotholeDetail() {
           />
         ) : null}
       </Group>
+
+      {p.depth ? (
+        !p.depth.issue && p.depth.typical_cm != null && p.depth.deep_cm != null ? (
+          <Group
+            title="Depth from the video (test)"
+            footer={`Worked out from how the hole moves against the road in ${p.depth.frames ?? 0} video frames, with the camera ${Math.round(p.depth.height_cm ?? 0)} cm above the road (${p.depth.height_from ?? 'unknown'}). A wrong height makes the depth wrong by the same share. Plain road can read up to about 1.5 cm, and a hole with water reads only to the water. Not checked with a ruler yet.`}
+          >
+            <Row
+              label="Deep part"
+              value={p.depth.deep_cm < 1.5 ? 'Nearly flat' : `${p.depth.deep_cm.toFixed(1)} cm`}
+              detail="9 of 10 points in the box are shallower than this"
+            />
+            <Row
+              label="Typical depth"
+              value={`${p.depth.typical_cm.toFixed(1)} cm`}
+              detail={`Single frames: ${p.depth.low_cm?.toFixed(1)} to ${p.depth.high_cm?.toFixed(1)} cm`}
+            />
+            {p.depth.beside_left_cm != null || p.depth.beside_right_cm != null ? (
+              <Row
+                label="Road beside it (should be near 0)"
+                value={[p.depth.beside_left_cm, p.depth.beside_right_cm]
+                  .filter((v): v is number => v != null)
+                  .map((v) => v.toFixed(1))
+                  .join(' and ')
+                  .concat(' cm')}
+              />
+            ) : null}
+          </Group>
+        ) : (
+          <Group title="No depth from the video" footer="No depth is guessed.">
+            <Row
+              label="Reason"
+              detail={p.depth.issue ?? 'The camera height is not set. Set it on the Vehicles tab before the next ride.'}
+            />
+          </Group>
+        )
+      ) : null}
 
       {p.lidar ? (
         p.lidar.max_depth_cm != null ? (

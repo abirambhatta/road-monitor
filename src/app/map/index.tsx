@@ -6,6 +6,7 @@ import MapView, { Marker, Polyline } from 'react-native-maps';
 import type { PotholeRecord } from '../../../modules/road-detector';
 import { DayPicker } from '../../components/DayPicker';
 import { EmptyState, ui } from '../../components/ui';
+import { isUnsure } from '../../domain/priority';
 import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, roadAt, type RoadMatch } from '../../domain/roads';
 import { formatDistance, rideDay, rideTime, useRideDays, useRideDetails, videoTime } from '../../state/rides';
 import { color, font, space, type } from '../../theme';
@@ -113,7 +114,7 @@ export default function MapScreen() {
               router.push({ pathname: '/history/pothole', params: { folder: p.folder, id: String(p.id) } })
             }
           >
-            <View style={[styles.pin, { borderColor: ROAD_COLOR[p.road.cls] }, focus === p && styles.pinFocus]}>
+            <View style={[styles.pin, isUnsure(p) && styles.pinUnsure, { borderColor: ROAD_COLOR[p.road.cls] }, focus === p && styles.pinFocus]}>
               {p.photoPath ? (
                 <Image source={{ uri: `file://${p.photoPath}` }} style={styles.pinImg} />
               ) : (
@@ -208,6 +209,8 @@ const styles = StyleSheet.create({
     backgroundColor: color.surface,
     overflow: 'hidden',
   },
+  /** Seen only briefly: may not be a pothole. */
+  pinUnsure: { opacity: 0.45 },
   pinFocus: { width: 52, height: 52, borderRadius: 26, borderWidth: 3.5 },
   legend: {
     flexDirection: 'row',

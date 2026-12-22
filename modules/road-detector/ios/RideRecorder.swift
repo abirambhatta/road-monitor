@@ -13,7 +13,8 @@ import UIKit
 ///                     and (test build) "size": camera size of the box at that moment, when calibrated
 ///                     and (LiDAR app) "lidar": depth, size and volume measured by the LiDAR
 ///   potholes/<id>_depth.f32 (LiDAR app) the depth map behind that measurement
-///   potholes/<id>.jpg a photo of each pothole from its closest clear frame
+///   potholes/<id>.jpg the best photo of each pothole (sharp, not cut off; see keepPhoto)
+///   depth.jsonl       (written after the ride by VideoDepth) depth of each pothole from the video
 ///   ride.json         lens, model, frame rate, start time, first-frame time, frame size, orientation
 /// Video frames are appended on the capture queue; detection lines arrive from the
 /// inference queue and are written on a private queue.
@@ -221,7 +222,7 @@ final class RideRecorder {
   /// The stabiliser's times are frame timestamps (seconds on the camera clock); here they become seconds
   /// from the start of the video, like `t` in detections.jsonl.
   /// `size`: camera size at the closest clear view (test build; nil when the vehicle is not calibrated).
-  func logPothole(_ p: LabelStabiliser.Finished, photo: CGImage?, size: [String: Any]? = nil, depth: DepthTrack? = nil) {
+  func logPothole(_ p: LabelStabiliser.Finished, photo: CGImage?, photoT: Double? = nil, size: [String: Any]? = nil, depth: DepthTrack? = nil) {
     lock.lock()
     let s0 = startPTS.isValid ? CMTimeGetSeconds(startPTS) : nil
     lock.unlock()
@@ -260,7 +261,10 @@ final class RideRecorder {
     }
     let mapURL = folder.appendingPathComponent(mapName)
     let name = "potholes/\(p.id).jpg"
-    if photo != nil { line["photo"] = name }
+    if photo != nil {
+      line["photo"] = name
+      if let photoT { line["t_photo"] = rel(photoT) }
+    }
     let url = folder.appendingPathComponent(name)
     logQueue.async { [weak self] in
       guard let self, let handle = self.potholeLog else { return }

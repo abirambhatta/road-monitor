@@ -105,14 +105,15 @@ export function useRideDays(prefer: string | null = null) {
 
 /** Full records (potholes with photo paths, GPS track) for the given rides, keyed by folder. */
 export function useRideDetails(rides: RideSummary[]) {
-  const key = rides.map((r) => r.folder).join('|');
+  // Read again when a ride's depths have been worked out since.
+  const key = rides.map((r) => `${r.folder}${r.hasDepths ? '#depths' : ''}`).join('|');
   const [loaded, setLoaded] = useState<{ key: string; details: Record<string, RideDetail> } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!key) return;
     let live = true;
-    const folders = key.split('|');
+    const folders = key.split('|').map((k) => k.replace(/#depths$/, ''));
     Promise.all(folders.map((f) => readRide(f)))
       .then((list) => {
         if (!live) return;

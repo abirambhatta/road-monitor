@@ -6,7 +6,8 @@ public final class RoadDetectorModule: Module {
     Name("RoadDetector")
 
     /// Progress of "Make boxed video" from History: { folder, progress 0-1 }.
-    Events("onBoxedVideoProgress")
+    /// Progress of "Measure depths" from History: the same two values.
+    Events("onBoxedVideoProgress", "onDepthProgress")
 
     /// Back lenses this phone has, as AVCaptureDevice type names.
     Function("availableLenses") { () -> [String] in
@@ -70,6 +71,20 @@ public final class RoadDetectorModule: Module {
           var info: [String: Any] = ["boxedVideo": url.path, "savedToPhotos": saved]
           if let why { info["photosError"] = why }
           promise.resolve(info)
+        }
+      })
+    }
+
+    /// Measures (again) the depth of every pothole of a ride from its video. Resolves with { measured, potholes }.
+    AsyncFunction("measureDepths") { (folder: String, promise: Promise) in
+      let dir = try RideStore.checked(folder)
+      VideoDepth.run(folder: dir, progress: { [weak self] p in
+        self?.sendEvent("onDepthProgress", ["folder": dir.path, "progress": p])
+      }, done: { measured, potholes, error in
+        if let error {
+          promise.reject("ERR_DEPTH", error.localizedDescription)
+        } else {
+          promise.resolve(["measured": measured, "potholes": potholes])
         }
       })
     }

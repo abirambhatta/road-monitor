@@ -6,14 +6,16 @@ import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'rea
 
 import {
   addBoxedVideoProgressListener,
+  addDepthProgressListener,
   deleteRide,
   makeBoxedVideo,
+  measureDepths,
   type PotholeRecord,
   type RideSummary,
 } from '../../../modules/road-detector';
 import { DayPicker } from '../../components/DayPicker';
 import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
-import { rankPotholes } from '../../domain/priority';
+import { isUnsure, rankPotholes } from '../../domain/priority';
 import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, type RoadMatch } from '../../domain/roads';
 import {
   formatDistance,
@@ -31,12 +33,16 @@ export default function HistoryScreen() {
   const { rides, days, day, setDay, dayRides, counts, error, reload } = useRideDays();
   const { details } = useRideDetails(dayRides);
   const [view, setView] = useState<'rides' | 'priority'>('rides');
-  /** "Make boxed video" running for one ride (progress 0-1). */
-  const [making, setMaking] = useState<{ folder: string; progress: number } | null>(null);
+  /** Rides whose "seen only briefly" records are unfolded. */
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  /** "Make boxed video" or "Measure depths" running for one ride (progress 0-1). */
+  const [making, setMaking] = useState<{ folder: string; progress: number; job: 'video' | 'depths' } | null>(null);
 
   useEffect(() => {
-    const sub = addBoxedVideoProgressListener((e) => setMaking((m) => (m && m.folder === e.folder ? { ...m, progress: e.progress } : m)));
-    return () => sub.remove();
+    const update = (job: 'video' | 'depths') => (e: { folder: string; progress: number }) =>
+      setMaking((m) => (m && m.folder === e.folder && m.job === job ? { ...m, progress: e.progress } : m));
+    const subs = [addBoxedVideoProgressListener(update('video')), addDepthProgressListener(update('depths'))];
+    return () => subs.forEach((s) => s.remove());
   }, []);
   // iOS stops video encoding when the screen locks, so keep it on while the video is made.
   useEffect(() => {
@@ -69,12 +75,16 @@ export default function HistoryScreen() {
     );
   }
 
-  const potholes = dayRides.reduce((n, r) => n + r.potholes, 0);
+  // Records seen only briefly are not counted here; until the details are loaded, all records are.
+  const potholes = dayRides.reduce(
+    (n, r) => n + (details?.[r.folder]?.potholes.filter((p) => !isUnsure(p)).length ?? r.potholes),
+    0,
+  );
   const metres = dayRides.reduce((n, r) => n + r.distanceM, 0);
 
   const remake = (r: RideSummary) => {
     if (making) return;
-    setMaking({ folder: r.folder, progress: 0 });
+    setMaking({ folder: r.folder, progress: 0, job: 'video' });
     makeBoxedVideo(r.folder)
       .then((res) => {
         Alert.alert(
@@ -84,6 +94,18 @@ export default function HistoryScreen() {
         reload();
       })
       .catch((e: Error) => Alert.alert('Not made', e.message))
+      .finally(() => setMaking(null));
+  };
+
+  const measure = (r: RideSummary) => {
+    if (making) return;
+    setMaking({ folder: r.folder, progress: 0, job: 'depths' });
+    measureDepths(r.folder)
+      .then((res) => {
+        if (res) Alert.alert('Depths measured', `${res.measured} of ${res.potholes} potholes gave a depth.`);
+        reload();
+      })
+      .catch((e: Error) => Alert.alert('Not measured', e.message))
       .finally(() => setMaking(null));
   };
 
@@ -138,7 +160,7 @@ export default function HistoryScreen() {
       {view === 'priority' ? (
         <Group
           title={`Priority · ${ranked.length} pothole${ranked.length === 1 ? '' : 's'}`}
-          footer={`Main roads first, then secondary roads, local roads and gallis, and service lanes; within each, the potholes the app is surest about. Size and depth are not part of it yet (not measured). ${ROADS_CREDIT}.`}
+          footer={`Main roads first, then secondary roads, local roads and gallis, and service lanes; within each, the potholes the app is surest about. Those seen only briefly come last. Size and depth are not part of it yet. ${ROADS_CREDIT}.`}
         >
           {details == null ? (
             <Row label="Loading…" />
@@ -175,16 +197,28 @@ export default function HistoryScreen() {
             ) : d.potholes.length === 0 ? (
               <Row label="No potholes found on this ride" />
             ) : (
-              d.potholes.map((p) => (
-                <PotholeRow
-                  key={p.id}
-                  p={p}
-                  onPress={() =>
-                    router.push({ pathname: '/history/pothole', params: { folder: r.folder, id: String(p.id) } })
-                  }
-                />
-              ))
+              d.potholes
+                .filter((p) => !isUnsure(p) || open[r.folder])
+                .sort((a, b) => Number(isUnsure(a)) - Number(isUnsure(b)))
+                .map((p) => (
+                  <PotholeRow
+                    key={p.id}
+                    p={p}
+                    onPress={() =>
+                      router.push({ pathname: '/history/pothole', params: { folder: r.folder, id: String(p.id) } })
+                    }
+                  />
+                ))
             )}
+            {d?.potholes.some(isUnsure) ? (
+              <Row
+                icon="questionmark.circle"
+                iconTint={color.textFaint}
+                label={`${open[r.folder] ? 'Hide' : 'Show'} ${d.potholes.filter(isUnsure).length} to check`}
+                detail="Seen only briefly. Often a shadow, stain or speed bump, but some are real."
+                onPress={() => setOpen((o) => ({ ...o, [r.folder]: !o[r.folder] }))}
+              />
+            ) : null}
             <Row
               icon="map"
               iconTint={color.info}
@@ -192,13 +226,30 @@ export default function HistoryScreen() {
               detail={r.gpsFixes === 0 ? 'No GPS was recorded on this ride' : undefined}
               onPress={() => router.navigate({ pathname: '/map', params: { folder: r.folder, n: String(Date.now()) } })}
             />
+            {r.hasCleanVideo && r.potholes > 0 && r.hasDepths === false ? (
+              <Row
+                icon="ruler"
+                iconTint={color.accent}
+                label={
+                  making?.folder === r.folder && making.job === 'depths'
+                    ? `Measuring depths… ${Math.round(making.progress * 100)}%`
+                    : 'Measure depths from the video'
+                }
+                detail={
+                  making?.folder === r.folder && making.job === 'depths'
+                    ? 'Keep the app open until it finishes'
+                    : 'Test. Runs by itself after a ride, once the video with boxes is done.'
+                }
+                onPress={making ? undefined : () => measure(r)}
+              />
+            ) : null}
             {r.hasCleanVideo && !r.hasBoxedVideo ? (
               <Row
                 icon="film"
                 iconTint={color.accent}
-                label={making?.folder === r.folder ? `Making the video with boxes… ${Math.round(making.progress * 100)}%` : 'Make video with boxes'}
+                label={making?.folder === r.folder && making.job === 'video' ? `Making the video with boxes… ${Math.round(making.progress * 100)}%` : 'Make video with boxes'}
                 detail={
-                  making?.folder === r.folder
+                  making?.folder === r.folder && making.job === 'video'
                     ? 'Keep the app open until it finishes'
                     : 'Not made yet (it was interrupted or failed). The recording itself is safe.'
                 }
@@ -235,7 +286,8 @@ function PotholeRow({
       )}
       <View style={styles.pMain}>
         <Text style={styles.pTitle}>
-          {rank != null ? `${rank}. ` : ''}Pothole #{p.id}
+          {rank != null ? `${rank}. ` : ''}
+          {isUnsure(p) ? 'Check' : 'Pothole'} #{p.id}
         </Text>
         {road ? (
           <View style={styles.road}>
@@ -249,6 +301,11 @@ function PotholeRow({
         <Text style={styles.pDetail}>
           {videoTime(p.t_best)} in video · {Math.round(p.conf_best * 100)}% ·{' '}
           {p.lat != null && p.gps_accuracy_m != null ? `GPS ±${Math.round(p.gps_accuracy_m)} m` : 'no GPS'}
+          {p.depth && !p.depth.issue && p.depth.deep_cm != null
+            ? p.depth.deep_cm < 1.5
+              ? ' · nearly flat'
+              : ` · ≈${Math.round(p.depth.deep_cm)} cm deep`
+            : ''}
         </Text>
       </View>
       <SymbolView name="chevron.right" size={13} tintColor={color.textFaint} weight="semibold" />

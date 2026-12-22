@@ -194,6 +194,28 @@ export type RideSummary = {
   hasCleanVideo?: boolean;
   /** The copy with boxes drawn in (boxed.mp4) is there; missing if making it failed or was interrupted. */
   hasBoxedVideo?: boolean;
+  /** Depths from the video have been worked out (depth.jsonl). */
+  hasDepths?: boolean;
+};
+
+/** Depth of one pothole from the ride's own video (test, from 22 Dec 2026). Lengths without `_cm` are in camera
+ *  heights; the `_cm` values are missing when the camera height was not known. */
+export type PotholeVideoDepth = {
+  /** Why there is no dependable depth; missing when there is one. */
+  issue?: string;
+  /** Middle depth of the points inside the box, and the depth of its deep part (90th percentile). */
+  typical_cm?: number;
+  deep_cm?: number;
+  /** What the frames said on their own (middle half). */
+  low_cm?: number;
+  high_cm?: number;
+  /** The same measurement on plain road left and right of the box: should be near 0. */
+  beside_left_cm?: number;
+  beside_right_cm?: number;
+  height_cm?: number;
+  height_from?: string;
+  typical?: number;
+  frames?: number;
 };
 
 export type BoxedVideoResult = { boxedVideo: string; savedToPhotos: boolean; photosError?: string };
@@ -221,7 +243,11 @@ export type PotholeRecord = {
   size?: PotholeSize;
   /** LiDAR depth and size; only rides recorded with the RM LiDAR app. */
   lidar?: PotholeLidar;
+  /** Depth from the ride's video, once it has been worked out. */
+  depth?: PotholeVideoDepth;
   photo?: string;
+  /** When the photo was taken; from 22 Dec 2026 it is the sharpest uncut view, not always the closest (t_best). */
+  t_photo?: number;
   /** Full path of the photo on this phone, if the file exists. */
   photoPath?: string;
 };
@@ -248,8 +274,10 @@ type NativeModuleShape = {
   saveSettings(json: string): Promise<void>;
   readTilt(seconds: number): Promise<TiltReading>;
   makeBoxedVideo(folder: string): Promise<BoxedVideoResult>;
+  /** From 22 Dec 2026. */
+  measureDepths?(folder: string): Promise<{ measured: number; potholes: number }>;
   addListener(
-    event: 'onBoxedVideoProgress',
+    event: 'onBoxedVideoProgress' | 'onDepthProgress',
     listener: (e: { folder: string; progress: number }) => void,
   ): { remove(): void };
 };
@@ -335,6 +363,16 @@ export async function makeBoxedVideo(folder: string): Promise<BoxedVideoResult |
 /** Progress (0-1) of makeBoxedVideo. */
 export function addBoxedVideoProgressListener(listener: (e: { folder: string; progress: number }) => void) {
   return nativeModule?.addListener('onBoxedVideoProgress', listener) ?? { remove() {} };
+}
+
+/** Measures the depth of every pothole of a saved ride from its video (about a second or two per pothole). */
+export async function measureDepths(folder: string): Promise<{ measured: number; potholes: number } | null> {
+  return nativeModule?.measureDepths ? nativeModule.measureDepths(folder) : null;
+}
+
+/** Progress (0-1) of measureDepths. */
+export function addDepthProgressListener(listener: (e: { folder: string; progress: number }) => void) {
+  return nativeModule?.addListener('onDepthProgress', listener) ?? { remove() {} };
 }
 
 // ---------------- LiDAR depth test ----------------

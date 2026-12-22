@@ -50,8 +50,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private static var sharedDetector: Detector?
   private static let detectorLock = NSLock()
   private let stabiliser = LabelStabiliser()   // steady boxes, labels and pothole records; lives on inferenceQueue
-  /// Photo of each pothole's closest clear view so far, by object id. inferenceQueue.
-  private var potholePhotos: [Int: CGImage] = [:]
+  /// Best photo of each pothole so far, by object id. inferenceQueue.
+  private var potholePhotos: [Int: PotholePhoto] = [:]
   private static let photoContext = CIContext(options: [.cacheIntermediates: false])
   /// GPS for the ride being recorded. Main thread.
   private var location: RideLocation?
@@ -706,6 +706,13 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       dev.activeVideoMinFrameDuration = want
       dev.activeVideoMaxFrameDuration = want
     }
+    // Longest shutter time 1/120 s. Without a limit the camera may use the whole frame time in shade (1/30 s, about
+    // 9 cm of road at 10 km/h), which smears the road. In poor light the picture gets noisier or darker instead.
+    // Set after the format, because changing the format resets it.
+    let shutter = CMTime(value: 1, timescale: 120)
+    if shutter >= dev.activeFormat.minExposureDuration, shutter <= dev.activeFormat.maxExposureDuration {
+      dev.activeMaxExposureDuration = shutter
+    }
     let secs = CMTimeGetSeconds(dev.activeVideoMinFrameDuration)
     dev.unlockForConfiguration()
     refreshFov()
@@ -935,10 +942,12 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       rec?.logDetections(dets, tracks: self.stabiliser.lastTrackIds, at: pts)
       let depthTexts = self.measureDepth(dets, steady: steady, at: CMTimeGetSeconds(pts))
       if let rec {
-        // Photo of each pothole whose closest clear view just improved; written when it leaves view.
+        // The best photo of each pothole so far; written when it leaves view.
+        for v in self.stabiliser.lastPotholeViews {
+          self.keepPhoto(id: v.id, rect: v.rect, conf: v.conf, in: pb, upsideDown: flip, at: CMTimeGetSeconds(pts))
+        }
         for v in self.stabiliser.lastNewBest {
-          if let img = RoadDetectorView.photo(of: v.rect, in: pb, upsideDown: flip) { self.potholePhotos[v.id] = img }
-          // Size at the same closest clear view as the photo, with the tilt at that moment.
+          // Size at the closest clear view, with the tilt at that moment.
           if let s = self.size(of: v.rect) {
             var r = s.record
             r["calibration"] = self.sizing?.source ?? "tape only"
@@ -946,7 +955,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
           }
         }
         for p in self.stabiliser.takeFinished() {
-          rec.logPothole(p, photo: self.potholePhotos.removeValue(forKey: p.id),
+          let photo = self.potholePhotos.removeValue(forKey: p.id)
+          rec.logPothole(p, photo: photo?.image, photoT: photo?.t,
                          size: self.potholeSizes.removeValue(forKey: p.id), depth: self.depthTracks.removeValue(forKey: p.id))
         }
       } else {
@@ -974,7 +984,39 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
 
   // MARK: - Pothole photos and records
 
-  /// A small upright photo around a box (the box plus half its size each side), at most 480 px. inferenceQueue.
+  private struct PotholePhoto {
+    let image: CGImage
+    let t: Double       // frame time, camera clock
+    let level: Int      // 2 = clear of the frame edge, 1 = close to it, 0 = cut off by it
+    let score: Double
+  }
+
+  /// Keeps this view as the pothole's photo when it beats the one so far. A view clear of the frame edge always
+  /// wins over one near it; after that sharp, sure and large views win. Tested on the 1 December ride
+  /// (ml/tools/photo_choice_test): photos within 4% of the edge 30 -> 6 of 98 compared with the closest view.
+  /// inferenceQueue.
+  private func keepPhoto(id: Int, rect: CGRect, conf: Float, in pb: CVPixelBuffer, upsideDown: Bool, at t: Double) {
+    let gap = min(rect.minX, rect.minY, 1 - rect.maxX, 1 - rect.maxY)
+    let level = gap > 0.04 ? 2 : gap > 0.01 ? 1 : 0
+    let old = potholePhotos[id]
+    if let old, level < old.level { return }
+    let score = RoadDetectorView.sharpness(of: rect, in: pb) * Double(conf) * Double(rect.width * rect.height).squareRoot()
+    if let old, level == old.level, score <= old.score * 1.05 { return }
+    guard let img = RoadDetectorView.photo(of: rect, in: pb, upsideDown: upsideDown) else { return }
+    potholePhotos[id] = PotholePhoto(image: img, t: t, level: level, score: score)
+  }
+
+  private static func sharpness(of r: CGRect, in pb: CVPixelBuffer) -> Double {
+    CVPixelBufferLockBaseAddress(pb, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+    guard CVPixelBufferIsPlanar(pb), let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return 0 }
+    let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0)
+    let box = [Double(r.minX) * Double(w), Double(r.minY) * Double(h), Double(r.maxX) * Double(w), Double(r.maxY) * Double(h)]
+    return rm_view_sharpness(base.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h),
+                             Int32(CVPixelBufferGetBytesPerRowOfPlane(pb, 0)), box)
+  }
+
+  /// An upright photo around a box (the box plus half its size each side), at most 960 px. inferenceQueue.
   private static func photo(of rect: CGRect, in pb: CVPixelBuffer, upsideDown: Bool) -> CGImage? {
     let w = CGFloat(CVPixelBufferGetWidth(pb)), h = CGFloat(CVPixelBufferGetHeight(pb))
     let r = rect.insetBy(dx: -max(rect.width * 0.5, 0.06), dy: -max(rect.height * 0.5, 0.06))
@@ -984,7 +1026,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     let px = CGRect(x: r.minX * w, y: (1 - r.maxY) * h, width: r.width * w, height: r.height * h).integral
     var img = CIImage(cvPixelBuffer: pb).cropped(to: px)
     if upsideDown { img = img.oriented(.down) }
-    let scale = min(1, 480 / max(px.width, px.height))
+    let scale = min(1, 960 / max(px.width, px.height))
     img = img.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
     return photoContext.createCGImage(img, from: img.extent)
   }
@@ -993,7 +1035,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
   private func flushPotholes(into rec: RideRecorder) {
     inferenceQueue.sync {
       for p in stabiliser.flushPotholes() {
-        rec.logPothole(p, photo: potholePhotos.removeValue(forKey: p.id), size: potholeSizes.removeValue(forKey: p.id),
+        let photo = potholePhotos.removeValue(forKey: p.id)
+        rec.logPothole(p, photo: photo?.image, photoT: photo?.t, size: potholeSizes.removeValue(forKey: p.id),
                        depth: depthTracks.removeValue(forKey: p.id))
       }
       depthTracks.removeAll()
@@ -1380,6 +1423,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
           }
           self.onRecordingFinished(["folder": rec.folder.path, "potholes": potholes,
                                     "error": error?.localizedDescription ?? "Export failed"])
+          self.measureDepths(rec)
           return
         }
         BoxedVideoExporter.saveToPhotos(url) { saved, why in
@@ -1390,10 +1434,17 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
             ]
             if let why { info["photosError"] = why }
             self.onRecordingFinished(info)
+            self.measureDepths(rec)
           }
         }
       }
     })
+  }
+
+  /// Depths from the ride's video, quietly in the background once the boxed copy is out of the way. If it is
+  /// interrupted there is no depth.jsonl, and History offers "Measure depths".
+  private func measureDepths(_ rec: RideRecorder) {
+    VideoDepth.run(folder: rec.folder, progress: { _ in }, done: { _, _, _ in })
   }
 
   /// Runs `work` now if the app is on screen, otherwise as soon as it is back. Main thread.

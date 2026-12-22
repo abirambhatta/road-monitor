@@ -19,7 +19,7 @@ Pod::Spec.new do |s|
     'SWIFT_COMPILATION_MODE' => 'wholemodule'
   }
 
-  s.source_files = '*.swift'
+  s.source_files = '*.{swift,h,c}'   # RoadParallax.c/.h: depth from video, plain C
   # The compiled model (RoadDetector.mlmodelc) is placed in Models/ by the CI build
   # (it is not stored in git). Without it the app still builds and says "no model".
   s.resources = Dir.glob(File.join(__dir__, 'Models', '*.{mlmodelc,mlpackage}')).map { |p| "Models/#{File.basename(p)}" }
