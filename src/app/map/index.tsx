@@ -1,23 +1,33 @@
 import { router, useLocalSearchParams } from 'expo-router';
+import { SymbolView } from 'expo-symbols';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import MapView, { Marker, Polyline } from 'react-native-maps';
 
 import type { PotholeRecord } from '../../../modules/road-detector';
 import { DayPicker } from '../../components/DayPicker';
+import { ListRow, PotholeRow } from '../../components/rideList';
 import { EmptyState, ui } from '../../components/ui';
+import { groupPins } from '../../domain/groupPins';
+import { matchTrack } from '../../domain/matchTrack';
 import { isUnsure } from '../../domain/priority';
 import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, roadAt, type RoadMatch } from '../../domain/roads';
 import { formatDistance, rideDay, rideTime, useRideDays, useRideDetails, videoTime } from '../../state/rides';
-import { color, font, space, type } from '../../theme';
+import { color, font, radius, space, type } from '../../theme';
 
 type Placed = PotholeRecord & { folder: string; lat: number; lon: number; road: RoadMatch };
+
+const keyOf = (p: Placed) => `${p.folder}#${p.id}`;
+/** Pins whose middles are closer than this (points on screen) are drawn as one. */
+const PIN_GAP = 38;
 
 const basename = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
 /**
  * Ride map: pick a day (and optionally one ride of it), see the route and a photo pin per pothole.
- * Tapping a pin shows a small bubble; tapping the bubble opens the pothole's page in History.
+ * The route and the pins are drawn on the roads (see matchTrack); the recorded GPS itself is not changed.
+ * Pins that would cover each other are drawn as one with a number; tapping it lists them.
+ * Tapping a pin shows a small bubble; tapping the bubble opens the pothole's page in this tab, so back returns here.
  * Opened from History with `folder` (and `focus` = pothole id) it jumps to that ride / pothole.
  */
 export default function MapScreen() {
@@ -41,23 +51,32 @@ export default function MapScreen() {
   );
   const { details } = useRideDetails(shown);
 
+  const matched = useMemo(() => {
+    const out: Record<string, ReturnType<typeof matchTrack>> = {};
+    for (const r of shown) out[r.folder] = matchTrack(details?.[r.folder]?.track ?? []);
+    return out;
+  }, [shown, details]);
   const placed: Placed[] = useMemo(() => {
     const out: Placed[] = [];
     for (const r of shown) {
       for (const p of details?.[r.folder]?.potholes ?? []) {
         if (p.lat != null && p.lon != null) {
-          out.push({ ...p, folder: r.folder, lat: p.lat, lon: p.lon, road: roadAt(p.lat, p.lon, p.course_deg) });
+          const at = matched[r.folder]?.place({ lat: p.lat, lon: p.lon }, p.t_best) ?? { lat: p.lat, lon: p.lon };
+          // The road type is looked up from the recorded position, as in the priority list.
+          out.push({ ...p, folder: r.folder, ...at, road: roadAt(p.lat, p.lon, p.course_deg) });
         }
       }
     }
     return out;
-  }, [shown, details]);
+  }, [shown, details, matched]);
   const routes = useMemo(
     () =>
       shown
-        .map((r) => (details?.[r.folder]?.track ?? []).map((g) => ({ latitude: g.lat, longitude: g.lon })))
+        .map((r) =>
+          (matched[r.folder]?.line ?? details?.[r.folder]?.track ?? []).map((g) => ({ latitude: g.lat, longitude: g.lon })),
+        )
         .filter((t) => t.length > 1),
-    [shown, details],
+    [shown, details, matched],
   );
   const total = shown.reduce((n, r) => n + r.potholes, 0);
   const metres = shown.reduce((n, r) => n + r.distanceM, 0);
@@ -65,6 +84,22 @@ export default function MapScreen() {
     params.focus && shownFolder === params.folder
       ? placed.find((p) => p.folder === params.folder && String(p.id) === params.focus)
       : undefined;
+
+  // Degrees of longitude per point on screen, in steps, so that moving the map does not regroup the pins.
+  const { width } = useWindowDimensions();
+  const [scale, setScale] = useState<number | null>(null);
+  const groups = useMemo(() => {
+    // The surest potholes first: they are the ones shown on top of a group.
+    const order = placed
+      .filter((p) => p !== focus)
+      .sort((a, b) => Number(isUnsure(a)) - Number(isUnsure(b)) || b.frames_seen - a.frames_seen);
+    return [...(focus ? [[focus]] : []), ...groupPins(order, scale == null ? 0 : scale * PIN_GAP)];
+  }, [placed, focus, scale]);
+  /** The group whose list is open. */
+  const [listed, setListed] = useState<string[]>([]);
+  const list = placed.filter((p) => listed.includes(keyOf(p)));
+  const openPothole = (p: Placed) =>
+    router.push({ pathname: '/map/pothole', params: { folder: p.folder, id: String(p.id) } });
 
   // Frame the shown rides, or zoom to the pothole asked for.
   useEffect(() => {
@@ -100,20 +135,22 @@ export default function MapScreen() {
 
   return (
     <View style={ui.screen}>
-      <MapView ref={map} style={StyleSheet.absoluteFill} showsUserLocation userInterfaceStyle="dark">
+      <MapView
+        ref={map}
+        style={StyleSheet.absoluteFill}
+        showsUserLocation
+        userInterfaceStyle="dark"
+        onPress={(e) => {
+          if (e.nativeEvent.action !== 'marker-press') setListed([]);
+        }}
+        onRegionChangeComplete={(g) => setScale(2 ** (Math.round(Math.log2(g.longitudeDelta / width) * 3) / 3))}
+      >
         {routes.map((r, i) => (
           <Polyline key={i} coordinates={r} strokeColor={color.accent} strokeWidth={3} />
         ))}
-        {placed.map((p) => (
-          <Marker
-            key={`${p.folder}#${p.id}`}
-            coordinate={{ latitude: p.lat, longitude: p.lon }}
-            title={`Pothole #${p.id} · ${Math.round(p.conf_best * 100)}%`}
-            description={`${p.road.name ?? ROAD_LABEL[p.road.cls]} · ${rideTime(basename(p.folder))} ride, ${videoTime(p.t_best)} in video · tap for details`}
-            onCalloutPress={() =>
-              router.push({ pathname: '/history/pothole', params: { folder: p.folder, id: String(p.id) } })
-            }
-          >
+        {groups.map((group) => {
+          const p = group[0];
+          const pin = (
             <View style={[styles.pin, isUnsure(p) && styles.pinUnsure, { borderColor: ROAD_COLOR[p.road.cls] }, focus === p && styles.pinFocus]}>
               {p.photoPath ? (
                 <Image source={{ uri: `file://${p.photoPath}` }} style={styles.pinImg} />
@@ -121,13 +158,59 @@ export default function MapScreen() {
                 <View style={[styles.pinImg, styles.pinDot]} />
               )}
             </View>
-          </Marker>
-        ))}
+          );
+          const where = { latitude: p.lat, longitude: p.lon };
+          return group.length > 1 ? (
+            <Marker
+              key={group.map(keyOf).join()}
+              coordinate={where}
+              accessibilityLabel={`${group.length} potholes close together`}
+              onPress={() => setListed(group.map(keyOf))}
+            >
+              <View style={styles.group}>
+                {pin}
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{group.length}</Text>
+                </View>
+              </View>
+            </Marker>
+          ) : (
+            <Marker
+              key={keyOf(p)}
+              coordinate={where}
+              zIndex={focus === p ? 1 : 0}
+              title={`Pothole #${p.id} · ${Math.round(p.conf_best * 100)}%`}
+              description={`${p.road.name ?? ROAD_LABEL[p.road.cls]} · ${rideTime(basename(p.folder))} ride, ${videoTime(p.t_best)} in video · tap for details`}
+              onPress={() => setListed([])}
+              onCalloutPress={() => openPothole(p)}
+            >
+              {pin}
+            </Marker>
+          );
+        })}
       </MapView>
 
       <Text style={styles.credit} pointerEvents="none">
         {ROADS_CREDIT}
       </Text>
+
+      {list.length > 0 ? (
+        <View style={styles.sheet}>
+          <View style={styles.sheetHead}>
+            <Text style={styles.sheetTitle}>{list.length} potholes here</Text>
+            <Pressable onPress={() => setListed([])} hitSlop={12} accessibilityRole="button" accessibilityLabel="Close the list">
+              <SymbolView name="xmark.circle.fill" size={24} tintColor={color.textMuted} />
+            </Pressable>
+          </View>
+          <ScrollView>
+            {list.map((p, i) => (
+              <ListRow key={keyOf(p)} first={false} last={i === list.length - 1}>
+                <PotholeRow p={p} onPress={() => openPothole(p)} />
+              </ListRow>
+            ))}
+          </ScrollView>
+        </View>
+      ) : null}
 
       {/* Top: date, the rides of that day, and what is shown */}
       <View style={styles.top} pointerEvents="box-none">
@@ -212,6 +295,39 @@ const styles = StyleSheet.create({
   /** Seen only briefly: may not be a pothole. */
   pinUnsure: { opacity: 0.45 },
   pinFocus: { width: 52, height: 52, borderRadius: 26, borderWidth: 3.5 },
+  /** Room for the number at the corner: anything outside a marker's box is cut off. */
+  group: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
+  badge: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    minWidth: 21,
+    height: 21,
+    paddingHorizontal: 5,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: color.accent,
+  },
+  badgeText: { ...type.caption, lineHeight: 15, fontWeight: '700', color: color.accentInk },
+  sheet: {
+    position: 'absolute',
+    left: space.md,
+    right: space.md,
+    bottom: 104,
+    maxHeight: 300,
+    borderRadius: radius.lg,
+    overflow: 'hidden',
+    backgroundColor: color.surface,
+  },
+  sheetHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+  },
+  sheetTitle: { ...type.headline, color: color.text },
   legend: {
     flexDirection: 'row',
     gap: space.md,

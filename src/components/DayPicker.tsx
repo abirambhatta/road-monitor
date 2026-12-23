@@ -18,6 +18,8 @@ export function DayPicker({
   onChange,
   counts,
   style,
+  allLabel,
+  onClear,
 }: {
   days: string[];
   day: string | null;
@@ -25,10 +27,14 @@ export function DayPicker({
   /** Potholes per day, shown under the date in the calendar. */
   counts?: Record<string, number>;
   style?: StyleProp<ViewStyle>;
+  /** Text when no day is picked and all of them are shown (History). */
+  allLabel?: string;
+  /** Go back to all days. */
+  onClear?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const i = day ? days.indexOf(day) : -1;
-  const older = i >= 0 && i < days.length - 1 ? days[i + 1] : null;
+  const older = i >= 0 && i < days.length - 1 ? days[i + 1] : !day && allLabel ? (days[0] ?? null) : null;
   const newer = i > 0 ? days[i - 1] : null;
 
   return (
@@ -44,9 +50,14 @@ export function DayPicker({
       </Pressable>
       <Pressable onPress={() => setOpen(true)} style={styles.date} accessibilityLabel="Pick a date">
         <SymbolView name="calendar" size={15} tintColor={color.accent} />
-        <Text style={styles.dateText}>{day ? dayLabel(day) : 'No rides yet'}</Text>
+        <Text style={styles.dateText}>{day ? dayLabel(day) : days.length > 0 && allLabel ? allLabel : 'No rides yet'}</Text>
         <SymbolView name="chevron.down" size={11} weight="semibold" tintColor={color.textMuted} />
       </Pressable>
+      {day && onClear ? (
+        <Pressable onPress={onClear} style={styles.arrow} accessibilityLabel="Show all days">
+          <SymbolView name="xmark.circle.fill" size={17} tintColor={color.textMuted} />
+        </Pressable>
+      ) : null}
       <Pressable
         disabled={!newer}
         onPress={() => newer && onChange(newer)}

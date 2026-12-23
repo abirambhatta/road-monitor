@@ -25,12 +25,6 @@ on:
         type: choice
         options: [camera, lidar, lidarwide]
         default: camera
-      # Both have Xcode 26.6. Use Intel when there is a long queue for the arm64 machines.
-      runner:
-        description: "Build machine"
-        type: choice
-        options: [macos-26, macos-26-intel]
-        default: macos-26
 
 # Only one build of this workflow at a time; a newer run cancels an older one.
 concurrency:
@@ -39,7 +33,7 @@ concurrency:
 
 jobs:
   build-ios:
-    runs-on: ${{ inputs.runner }}
+    runs-on: macos-26
     timeout-minutes: 120
     defaults:
       run:

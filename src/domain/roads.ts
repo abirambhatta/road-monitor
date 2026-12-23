@@ -41,14 +41,14 @@ export const ROAD_COLOR: Record<RoadClass | 'unknown', string> = {
 export type RoadMatch = { cls: RoadClass | 'unknown'; name: string | null; distanceM: number | null };
 
 type RoadFile = { classes: RoadClass[]; names: string[]; ways: number[][]; bbox: number[]; osm_timestamp?: string };
-type Segment = { a: number; b: number; c: number; d: number; cls: number; name: number }; // lat1, lon1, lat2, lon2
+export type Segment = { a: number; b: number; c: number; d: number; cls: number; name: number }; // lat1, lon1, lat2, lon2
 
-const CELL = 0.002; // grid cell in degrees (~200 m)
+export const CELL = 0.002; // grid cell in degrees (~200 m)
 const MAX_M = 30; // farther than this from every road = not found (GPS error is often 5-15 m)
 
 let index: { segs: Segment[]; grid: Map<string, number[]>; file: RoadFile } | null = null;
 
-function load() {
+export function load() {
   if (index) return index;
   // Required lazily so the 3.6 MB file is only read when a road is first looked up.
   const file = require('../../assets/data/roads_ktm.json') as RoadFile;

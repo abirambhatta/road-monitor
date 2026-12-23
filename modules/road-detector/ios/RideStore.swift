@@ -16,10 +16,13 @@ enum RideStore {
       var isDir: ObjCBool = false
       guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { return nil }
       let fixes = lines(dir.appendingPathComponent("gps.jsonl"))
+      let records = lines(dir.appendingPathComponent("potholes.jsonl"))
       var info: [String: Any] = [
         "name": name,
         "folder": dir.path,
-        "potholes": lineCount(dir.appendingPathComponent("potholes.jsonl")),
+        "potholes": records.count,
+        // Seen only briefly: the same limit as isUnsure in src/domain/priority.ts.
+        "toCheck": records.filter { ($0["frames_seen"] as? Int ?? 8) < 8 }.count,
         "gpsFixes": fixes.count,
         "distanceM": (distance(fixes) * 10).rounded() / 10,
         // Rides recorded before 9 Dec 2026 have no potholes.jsonl.
@@ -167,10 +170,5 @@ enum RideStore {
     return text.split(separator: "\n").compactMap { line in
       (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
     }
-  }
-
-  private static func lineCount(_ url: URL) -> Int {
-    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return 0 }
-    return text.split(separator: "\n").count
   }
 }

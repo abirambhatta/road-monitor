@@ -1,4 +1,4 @@
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams, useSegments } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Image, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -18,9 +18,10 @@ const GPS_METHOD: Record<string, string> = {
   none: 'no fix near this time',
 };
 
-/** One pothole record: its photo, when and where it was seen, and what is not measured yet. */
+/** One pothole record: its photo, when and where it was seen, and what is not measured yet. Also shown by map/pothole. */
 export default function PotholeDetail() {
   const { folder, id } = useLocalSearchParams<{ folder: string; id: string }>();
+  const fromMap = useSegments()[0] === 'map';
   const content = useContentStyle();
   const { mix } = useSetup();
   const [loaded, setLoaded] = useState<{ folder: string; ride: RideDetail | null; error?: string } | null>(null);
@@ -117,9 +118,12 @@ export default function PotholeDetail() {
             icon="map"
             iconTint={color.info}
             label="Show on the ride map"
-            onPress={() =>
-              router.navigate({ pathname: '/map', params: { folder: ride.folder, focus: String(p.id), n: String(Date.now()) } })
-            }
+            onPress={() => {
+              const href = { pathname: '/map', params: { folder: ride.folder, focus: String(p.id), n: String(Date.now()) } } as const;
+              // Opened from the map: go back to that map, not a second one on top of it.
+              if (fromMap) router.dismissTo(href);
+              else router.navigate(href);
+            }}
           />
         ) : null}
       </Group>

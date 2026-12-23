@@ -25,12 +25,25 @@ export function dayLabel(day: string, withYear = true): string {
   return `${wd} ${d} ${MONTHS[m - 1]}${withYear ? ` ${y}` : ''}`;
 }
 
+/** "Today", "Yesterday" or "Wed 9 Dec 2026", for the ride list. */
+export function dayHeading(day: string): string {
+  const y = new Date();
+  y.setDate(y.getDate() - 1);
+  return day === todayKey() ? 'Today' : day === dayKey(y) ? 'Yesterday' : dayLabel(day);
+}
+
+/** Potholes of a ride without those seen only briefly (builds before v0.18 do not count these apart). */
+export const sureCount = (r: RideSummary) => r.potholes - (r.toCheck ?? 0);
+
 export function monthLabel(year: number, month0: number): string {
   return `${MONTHS[month0]} ${year}`;
 }
 
 export function todayKey(): string {
-  const n = new Date();
+  return dayKey(new Date());
+}
+
+function dayKey(n: Date): string {
   return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
 }
 
@@ -95,7 +108,7 @@ export function useRideDays(prefer: string | null = null) {
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
     byDay.forEach((list, d) => {
-      c[d] = list.reduce((n, r) => n + r.potholes, 0);
+      c[d] = list.reduce((n, r) => n + sureCount(r), 0);
     });
     return c;
   }, [byDay]);

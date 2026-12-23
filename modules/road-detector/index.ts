@@ -183,6 +183,8 @@ export type RideSummary = {
   started?: string;
   frameRate?: number;
   potholes: number;
+  /** How many of them were seen only briefly (`isUnsure` in src/domain/priority.ts). From v0.18. */
+  toCheck?: number;
   gpsFixes: number;
   /** Metres along the GPS track (fixes with accuracy <= 20 m only). */
   distanceM: number;
