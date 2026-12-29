@@ -6,7 +6,7 @@ import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensi
 import type { Snapshot } from '../../../modules/road-detector';
 import { Group, Row, ui, useContentStyle } from '../../components/ui';
 import { A4_LONG_CM, A4_SHORT_CM, fitA4, measureA4, type Point, rankSheets } from '../../domain/a4';
-import { activeVehicle, updateVehicle, useSetup } from '../../state/setup';
+import { activeVehicle, setHeight, updateVehicle, useSetup } from '../../state/setup';
 import { color, radius, space, type } from '../../theme';
 
 const pct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
@@ -91,8 +91,7 @@ export default function A4Check() {
 
   const save = (useFit: boolean) => {
     if (!vehicle || (!result && !(useFit && fit))) return;
-    updateVehicle(vehicle.id, {
-      ...(useFit && fit ? { heightCm: Math.round(fit.heightCm * 10) / 10 } : {}),
+    const check = {
       a4: {
         at: snap.takenAt,
         photo: snap.path,
@@ -109,7 +108,9 @@ export default function A4Check() {
         fitTiltOffsetDeg: fit ? fit.tiltOffsetDeg : null,
         fitHeightCm: fit ? fit.heightCm : null,
       },
-    });
+    };
+    if (useFit && fit) setHeight(vehicle.id, fit.heightCm, 'A4 check', check);
+    else updateVehicle(vehicle.id, check);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     router.back();
   };
@@ -207,7 +208,7 @@ export default function A4Check() {
       {result ? (
           <Group
             title="Measured with the current calibration"
-            footer={`Camera height ${tape} cm (tape), tilt from the motion sensors at the photo, focal length from the ${result.focalSource}. Corner placement alone moves the size by about ±${result.tapSpreadPct.toFixed(1)}%.`}
+            footer={`Camera height ${tape} cm (${vehicle?.heightFrom ?? 'saved'}), tilt from the motion sensors at the photo, focal length from the ${result.focalSource}. Corner placement alone moves the size by about ±${result.tapSpreadPct.toFixed(1)}%.`}
           >
             <Row label="Long side" detail={`True ${A4_LONG_CM} cm`} value={`${result.longCm.toFixed(1)} cm · ${pct(result.longErrPct)}`} />
             <Row label="Short side" detail={`True ${A4_SHORT_CM} cm`} value={`${result.shortCm.toFixed(1)} cm · ${pct(result.shortErrPct)}`} />
@@ -243,7 +244,7 @@ export default function A4Check() {
                 Alert.alert(
                   'Use the fitted height?',
                   tape != null
-                    ? `Replaces the tape-measured ${tape} cm with ${fit.heightCm.toFixed(1)} cm. The result is saved too.`
+                    ? `Replaces the saved ${tape} cm with ${fit.heightCm.toFixed(1)} cm. The result is saved too.`
                     : `Sets the camera height to ${fit.heightCm.toFixed(1)} cm. Then repeat the check with the sheet at another distance: it should measure close to 29.7 × 21.0 cm.`,
                   [
                     { text: 'Cancel', style: 'cancel' },

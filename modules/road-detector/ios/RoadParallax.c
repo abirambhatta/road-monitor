@@ -366,6 +366,7 @@ int32_t rm_pothole_depth(const uint8_t *const *frames, int32_t count, int32_t re
   if (!out) return RM_BAD_INPUT;
   memset(out, 0, sizeof *out);
   out->beside_left = out->beside_right = NAN;
+  out->baseline_frame = -1;
   out->issue = RM_BAD_INPUT;
   if (!frames || !down || !box || count < 2 || count > MAXF || ref < 0 || ref >= count || width < 320 || height < 180 ||
       stride < width || !(fx > 1) || !(fy > 1)) return out->issue;
@@ -440,7 +441,7 @@ int32_t rm_pothole_depth(const uint8_t *const *frames, int32_t count, int32_t re
   unit3(n);
   for (int i = 0; i < np; i++) { ray[i][0] = (pt[i].x - cx) / fx; ray[i][1] = (pt[i].y - cy) / fy; ray[i][2] = 1; }
   Pose pose[MAXF];
-  int nf = 0;
+  int nf = 0, from[MAXF];
   uint8_t fit[MAXP], use[MAXP];
   int votes[MAXP] = {0}, tries[MAXP] = {0}, tracked = 0;
   double flat = 0;
@@ -473,6 +474,7 @@ int32_t rm_pothole_depth(const uint8_t *const *frames, int32_t count, int32_t re
       memcpy(obs + (size_t)(2 * nf * MAXP), obs + (size_t)(2 * f * MAXP), sizeof(double) * 2 * MAXP);
       memcpy(seen + (size_t)(nf * MAXP), seen + (size_t)(f * MAXP), MAXP);
     }
+    from[nf] = f;
     pose[nf++] = q;
   }
   if (tracked < 2) { out->issue = RM_FEW_ROAD_POINTS; goto end; }
@@ -485,7 +487,10 @@ int32_t rm_pothole_depth(const uint8_t *const *frames, int32_t count, int32_t re
   if (out->road_points < 35) { out->issue = RM_FEW_ROAD_POINTS; goto end; }
   if (!adjust(pose, nf, n, np, (const double(*)[3])ray, use, obs, seen, tol)) { out->issue = RM_ROAD_NOT_FLAT; goto end; }
   memcpy(out->normal, n, sizeof n);
-  for (int f = 0; f < nf; f++) out->baseline = fmax(out->baseline, sqrt(dot3(pose[f].t, pose[f].t)));
+  for (int f = 0; f < nf; f++) {
+    double moved = sqrt(dot3(pose[f].t, pose[f].t));
+    if (moved > out->baseline) { out->baseline = moved; out->baseline_frame = from[f]; }
+  }
   if (out->baseline < .12) { out->issue = RM_NOT_ENOUGH_MOTION; goto end; }
 
   // 4. Depth of every point, from all frames.

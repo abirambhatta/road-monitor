@@ -7,6 +7,12 @@ enum RideStore {
     FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Rides")
   }
 
+  /// Not sure enough to count: the same limits as isUnsure in src/domain/priority.ts.
+  private static func unsure(_ p: [String: Any]) -> Bool {
+    (p["frames_seen"] as? Int ?? LabelStabiliser.sureHits) < LabelStabiliser.sureHits
+      || (p["conf_best"] as? Double ?? 1) < 0.4
+  }
+
   /// Newest first. For each ride: folder name and path, start time, frame rate, pothole and GPS fix counts.
   static func list() -> [[String: Any]] {
     let fm = FileManager.default
@@ -21,8 +27,7 @@ enum RideStore {
         "name": name,
         "folder": dir.path,
         "potholes": records.count,
-        // Seen only briefly: the same limit as isUnsure in src/domain/priority.ts.
-        "toCheck": records.filter { ($0["frames_seen"] as? Int ?? 8) < 8 }.count,
+        "toCheck": records.filter(unsure).count,
         "gpsFixes": fixes.count,
         "distanceM": (distance(fixes) * 10).rounded() / 10,
         // Rides recorded before 9 Dec 2026 have no potholes.jsonl.
@@ -65,6 +70,14 @@ enum RideStore {
     for d in lines(dir.appendingPathComponent(VideoDepth.fileName)) {
       if let id = d["id"] as? Int { depths[id] = d }
     }
+    func withPhoto(_ p: [String: Any]) -> [String: Any] {
+      var p = p
+      if let photo = p["photo"] as? String {
+        let path = dir.appendingPathComponent(photo).path
+        if fm.fileExists(atPath: path) { p["photoPath"] = path }
+      }
+      return p
+    }
     let potholes: [[String: Any]] = lines(dir.appendingPathComponent("potholes.jsonl")).map { p in
       var p = p
       // Largest up-down jolt from just before the pothole left the picture to 1.2 s after: if the vehicle went
@@ -74,11 +87,7 @@ enum RideStore {
         if let m = w.map({ abs($0.v) }).max() { p["bump_g"] = (m * 100).rounded() / 100 }
       }
       if let id = p["id"] as? Int, let d = depths[id] { p["depth"] = d }
-      if let photo = p["photo"] as? String {
-        let path = dir.appendingPathComponent(photo).path
-        if fm.fileExists(atPath: path) { p["photoPath"] = path }
-      }
-      return p
+      return withPhoto(p)
     }
     let track: [[String: Any]] = lines(dir.appendingPathComponent("gps.jsonl")).compactMap { g in
       guard let lat = g["lat"] as? Double, let lon = g["lon"] as? Double else { return nil }
@@ -87,7 +96,10 @@ enum RideStore {
       if let a = g["accuracy_m"] as? Double { point["accuracy"] = a }
       return point
     }
-    var out: [String: Any] = ["name": dir.lastPathComponent, "folder": dir.path, "potholes": potholes, "track": track]
+    // Cracks and manhole covers; rides recorded before 29 Dec 2026 have none.
+    let others = lines(dir.appendingPathComponent("others.jsonl")).map(withPhoto)
+    var out: [String: Any] = ["name": dir.lastPathComponent, "folder": dir.path, "potholes": potholes,
+                              "others": others, "track": track]
     if let meta = object(dir.appendingPathComponent("ride.json")) { out["meta"] = meta }
     return out
   }

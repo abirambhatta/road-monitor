@@ -4,7 +4,7 @@ import { SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import { ActionSheetIOS, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { readTilt, type TiltReading } from '../../../modules/road-detector';
+import { isLidarApp, isLidarSupported, readTilt, type TiltReading } from '../../../modules/road-detector';
 import { Group, Row, ui, useContentStyle, VEHICLE_SYMBOL } from '../../components/ui';
 import type { MountPosition } from '../../domain/types';
 import {
@@ -12,6 +12,7 @@ import {
   addVehicle,
   isCalibrated,
   removeVehicle,
+  setHeight,
   updateSetup,
   updateVehicle,
   useSetup,
@@ -32,6 +33,8 @@ const KINDS: { key: Vehicle['vehicle']; label: string }[] = [
   { key: 'bus', label: 'Bus' },
   { key: 'truck', label: 'Truck' },
 ];
+const canUseLidar = !isLidarApp() && isLidarSupported();
+const signed = (d: number) => `${d >= 0 ? '+' : ''}${d.toFixed(0)}°`;
 const mountLabel = (m: MountPosition) => MOUNTS.find((x) => x.key === m)?.label ?? m;
 const kindLabel = (k: Vehicle['vehicle']) => KINDS.find((x) => x.key === k)?.label ?? k;
 
@@ -60,7 +63,7 @@ type TiltState =
   | { kind: 'reading' }
   | { kind: 'done'; reading: TiltReading | null; saved: boolean; problem?: string };
 
-/** Vehicles and the mount calibration: tape-measured camera height + tilt from the motion sensors. */
+/** Vehicles and the mount calibration: camera height (LiDAR or tape) + tilt from the motion sensors. */
 export default function VehiclesScreen() {
   const content = useContentStyle();
   const setup = useSetup();
@@ -111,7 +114,7 @@ export default function VehiclesScreen() {
       'Measure with a tape from the road straight up to the centre of the camera lens, with the rider on, in centimetres.',
       (text) => {
         const n = Number(text?.replace(',', '.'));
-        if (text?.trim() && Number.isFinite(n) && n > 10 && n < 500) updateVehicle(v.id, { heightCm: Math.round(n * 10) / 10 });
+        if (text?.trim() && Number.isFinite(n) && n > 10 && n < 500) setHeight(v.id, n, 'tape');
         else if (text?.trim()) Alert.alert('Not saved', 'Enter a height between 10 and 500 cm.');
       },
       'plain-text',
@@ -185,16 +188,39 @@ export default function VehiclesScreen() {
 
           <Group
             title="Calibration"
-            footer="Do this parked on a flat road, with the phone in its mount exactly as when riding. Redo it whenever the mount is moved."
+            footer="Do this parked on a flat road, sitting on it as when riding, with the phone in its mount. The LiDAR reading has not been checked against a tape yet: do both once and compare."
           >
+            {active.heightDue ? (
+              <Row
+                icon="exclamationmark.triangle"
+                iconTint={color.accent}
+                label="Measure the height again"
+                detail={`The mount moved on ${new Date(active.heightDue.at).toLocaleDateString()}: tilt ${signed(active.heightDue.tiltDeg)}, lean ${signed(active.heightDue.leanDeg)}`}
+              />
+            ) : null}
             <Row
               icon="arrow.up.and.down"
               iconTint="#0A84FF"
               label="1. Camera height"
-              detail="Tape-measured, road to lens"
+              detail={
+                active.heightCm == null
+                  ? 'Road to lens: type it from a tape'
+                  : active.heightFrom
+                    ? `${active.heightFrom}${active.heightAt ? `, ${new Date(active.heightAt).toLocaleDateString()}` : ''} · tap to type it from a tape`
+                    : 'Saved by an older version: measure it again'
+              }
               value={active.heightCm != null ? `${active.heightCm} cm` : 'Set'}
               onPress={() => askHeight(active)}
             />
+            {canUseLidar ? (
+              <Row
+                icon="ruler"
+                iconTint="#0A84FF"
+                label="Measure height with LiDAR"
+                detail="Opens the camera; also reads the tilt"
+                onPress={() => router.navigate('/?height=1')}
+              />
+            ) : null}
             <Row
               icon="angle"
               iconTint="#FF9F0A"
@@ -219,7 +245,7 @@ export default function VehiclesScreen() {
 
           <Group
             title="3. A4 sheet check"
-            footer="Finds the camera height and tilt correction from a real object, and checks them. Lay an A4 sheet flat on the road about 2–4 m ahead, long side pointing straight ahead. The camera opens; take the photo with the phone in its mount. The app finds the sheet's corners; correct them if needed."
+            footer="Checks the saved height on a real object. The height is only replaced if you choose the fitted one. Lay an A4 sheet flat on the road about 2–4 m ahead, long side pointing straight ahead. The camera opens; take the photo with the phone in its mount. The app finds the sheet's corners; correct them if needed."
           >
             <Row
               icon="doc.viewfinder"
@@ -229,8 +255,8 @@ export default function VehiclesScreen() {
                 active.a4
                   ? active.a4.longCm != null && active.a4.shortCm != null
                     ? `Last ${new Date(active.a4.at).toLocaleDateString()}: ${active.a4.longCm.toFixed(1)} × ${active.a4.shortCm.toFixed(1)} cm (true 29.7 × 21.0)`
-                    : `Last ${new Date(active.a4.at).toLocaleDateString()}: fitted only (no tape height)`
-                  : 'No tape height needed'
+                    : `Last ${new Date(active.a4.at).toLocaleDateString()}: fitted only (no saved height)`
+                  : 'Works without a saved height too'
               }
               onPress={() => router.navigate('/?a4=1')}
             />

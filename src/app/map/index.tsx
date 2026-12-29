@@ -10,9 +10,9 @@ import { ListRow, PotholeRow } from '../../components/rideList';
 import { EmptyState, ui } from '../../components/ui';
 import { groupPins } from '../../domain/groupPins';
 import { matchTrack } from '../../domain/matchTrack';
-import { isUnsure } from '../../domain/priority';
+import { isCrack, isUnsure, kindColor, kindOf } from '../../domain/priority';
 import { ROAD_COLOR, ROAD_LABEL, ROADS_CREDIT, roadAt, type RoadMatch } from '../../domain/roads';
-import { formatDistance, rideDay, rideTime, useRideDays, useRideDetails, videoTime } from '../../state/rides';
+import { formatDistance, rideDay, rideTime, sureCount, useRideDays, useRideDetails, videoTime } from '../../state/rides';
 import { color, font, radius, space, type } from '../../theme';
 
 type Placed = PotholeRecord & { folder: string; lat: number; lon: number; road: RoadMatch };
@@ -27,6 +27,7 @@ const basename = (path: string) => path.split('/').filter(Boolean).pop() ?? path
  * Ride map: pick a day (and optionally one ride of it), see the route and a photo pin per pothole.
  * The route and the pins are drawn on the roads (see matchTrack); the recorded GPS itself is not changed.
  * Pins that would cover each other are drawn as one with a number; tapping it lists them.
+ * Potholes the app is not sure about, cracks and manhole covers are off until their button is pressed.
  * Tapping a pin shows a small bubble; tapping the bubble opens the pothole's page in this tab, so back returns here.
  * Opened from History with `folder` (and `focus` = pothole id) it jumps to that ride / pothole.
  */
@@ -56,10 +57,11 @@ export default function MapScreen() {
     for (const r of shown) out[r.folder] = matchTrack(details?.[r.folder]?.track ?? []);
     return out;
   }, [shown, details]);
-  const placed: Placed[] = useMemo(() => {
+  const everything: Placed[] = useMemo(() => {
     const out: Placed[] = [];
     for (const r of shown) {
-      for (const p of details?.[r.folder]?.potholes ?? []) {
+      const ride = details?.[r.folder];
+      for (const p of [...(ride?.potholes ?? []), ...(ride?.others ?? [])]) {
         if (p.lat != null && p.lon != null) {
           const at = matched[r.folder]?.place({ lat: p.lat, lon: p.lon }, p.t_best) ?? { lat: p.lat, lon: p.lon };
           // The road type is looked up from the recorded position, as in the priority list.
@@ -78,12 +80,31 @@ export default function MapScreen() {
         .filter((t) => t.length > 1),
     [shown, details, matched],
   );
-  const total = shown.reduce((n, r) => n + r.potholes, 0);
+  const total = shown.reduce((n, r) => n + sureCount(r), 0);
   const metres = shown.reduce((n, r) => n + r.distanceM, 0);
   const focus =
     params.focus && shownFolder === params.folder
-      ? placed.find((p) => p.folder === params.folder && String(p.id) === params.focus)
+      ? everything.find((p) => p.folder === params.folder && String(p.id) === params.focus)
       : undefined;
+
+  // What is on the map besides the potholes the app is sure about; all off to start with, so it stays readable.
+  const [extra, setExtra] = useState({ unsure: false, cracks: false, covers: false });
+  const placed = useMemo(
+    () => everything.filter((p) => p === focus || (p.class === 'pothole' && (extra.unsure || !isUnsure(p)))),
+    [everything, focus, extra.unsure],
+  );
+  const dots = everything.filter(
+    (p) =>
+      p !== focus && p.class !== 'pothole' && (isCrack(p) ? extra.cracks : extra.covers) && (extra.unsure || !isUnsure(p)),
+  );
+  const count = (test: (p: Placed) => boolean) => everything.filter(test).length;
+  const seen = (p: Placed) => extra.unsure || !isUnsure(p);
+  const surePlaced = count((p) => p.class === 'pothole' && !isUnsure(p));
+  const extras = [
+    ['unsure', 'To check', count((p) => p.class === 'pothole' && isUnsure(p))],
+    ['cracks', 'Cracks', count((p) => isCrack(p) && seen(p))],
+    ['covers', 'Covers', count((p) => p.class === 'manhole' && seen(p))],
+  ] as const;
 
   // Degrees of longitude per point on screen, in steps, so that moving the map does not regroup the pins.
   const { width } = useWindowDimensions();
@@ -111,13 +132,13 @@ export default function MapScreen() {
         );
         return;
       }
-      const pts = [...routes.flat(), ...placed.map((p) => ({ latitude: p.lat, longitude: p.lon }))];
+      const pts = [...routes.flat(), ...everything.map((p) => ({ latitude: p.lat, longitude: p.lon }))];
       if (pts.length > 0) {
         map.current?.fitToCoordinates(pts, { edgePadding: { top: 160, right: 40, bottom: 120, left: 40 }, animated: true });
       }
     }, 300);
     return () => clearTimeout(t);
-  }, [routes, placed, focus]);
+  }, [routes, everything, focus]);
 
   if (rides && rides.length === 0) {
     return (
@@ -147,6 +168,18 @@ export default function MapScreen() {
       >
         {routes.map((r, i) => (
           <Polyline key={i} coordinates={r} strokeColor={color.accent} strokeWidth={3} />
+        ))}
+        {dots.map((p) => (
+          <Marker
+            key={keyOf(p)}
+            coordinate={{ latitude: p.lat, longitude: p.lon }}
+            title={`${kindOf(p)} #${p.id} · ${Math.round(p.conf_best * 100)}%`}
+            description={`${rideTime(basename(p.folder))} ride, ${videoTime(p.t_best)} in video · tap for details`}
+            onPress={() => setListed([])}
+            onCalloutPress={() => openPothole(p)}
+          >
+            <View style={[styles.dot, { backgroundColor: kindColor(p) }, isUnsure(p) && styles.pinUnsure]} />
+          </Marker>
         ))}
         {groups.map((group) => {
           const p = group[0];
@@ -179,7 +212,7 @@ export default function MapScreen() {
               key={keyOf(p)}
               coordinate={where}
               zIndex={focus === p ? 1 : 0}
-              title={`Pothole #${p.id} · ${Math.round(p.conf_best * 100)}%`}
+              title={`${kindOf(p)} #${p.id} · ${Math.round(p.conf_best * 100)}%`}
               description={`${p.road.name ?? ROAD_LABEL[p.road.cls]} · ${rideTime(basename(p.folder))} ride, ${videoTime(p.t_best)} in video · tap for details`}
               onPress={() => setListed([])}
               onCalloutPress={() => openPothole(p)}
@@ -221,7 +254,7 @@ export default function MapScreen() {
             {dayRides.map((r) => (
               <Chip
                 key={r.folder}
-                label={`${rideTime(r.name)} · ${r.potholes}●`}
+                label={`${rideTime(r.name)} · ${sureCount(r)}●`}
                 active={shownFolder === r.folder}
                 onPress={() => setOnly({ folder: r.folder, request, day })}
               />
@@ -234,9 +267,18 @@ export default function MapScreen() {
               ? `Could not read rides: ${error}`
               : noGps
                 ? 'No GPS was recorded on this ride'
-                : `${total} pothole${total === 1 ? '' : 's'} · ${formatDistance(metres)}${placed.length < total ? ` · ${total - placed.length} without GPS` : ''}`}
+                : `${total} pothole${total === 1 ? '' : 's'} · ${formatDistance(metres)}${surePlaced < total ? ` · ${total - surePlaced} without GPS` : ''}`}
           </Text>
         </View>
+        {extras.some(([, , n]) => n > 0) ? (
+          <View style={styles.extras}>
+            {extras.map(([k, label, n]) =>
+              n > 0 || extra[k] ? (
+                <Chip key={k} label={`${label} ${n}`} active={extra[k]} onPress={() => setExtra((e) => ({ ...e, [k]: !e[k] }))} />
+              ) : null,
+            )}
+          </View>
+        ) : null}
         {placed.length > 0 ? (
           <View style={styles.legend}>
             {(['main', 'secondary', 'local', 'lane'] as const).map((c) => (
@@ -266,6 +308,7 @@ const styles = StyleSheet.create({
   top: { position: 'absolute', top: space.sm, left: 0, right: 0, gap: space.sm, alignItems: 'center' },
   picker: { alignSelf: 'stretch', marginHorizontal: space.lg, backgroundColor: 'rgba(24,27,30,0.94)' },
   chips: { paddingHorizontal: space.lg, gap: space.sm },
+  extras: { flexDirection: 'row', gap: space.sm },
   chip: {
     height: 32,
     paddingHorizontal: space.md,
@@ -292,7 +335,9 @@ const styles = StyleSheet.create({
     backgroundColor: color.surface,
     overflow: 'hidden',
   },
-  /** Seen only briefly: may not be a pothole. */
+  /** Crack or manhole cover, in the colour of its box. */
+  dot: { width: 16, height: 16, borderRadius: 8, borderWidth: 2, borderColor: 'rgba(0,0,0,0.6)' },
+  /** The app is not sure about it. */
   pinUnsure: { opacity: 0.45 },
   pinFocus: { width: 52, height: 52, borderRadius: 26, borderWidth: 3.5 },
   /** Room for the number at the corner: anything outside a marker's box is cut off. */

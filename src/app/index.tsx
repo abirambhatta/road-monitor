@@ -13,17 +13,20 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   getAvailableLenses,
   isLidarApp,
+  isLidarSupported,
   isLidarWideApp,
   isRoadDetectorAvailable,
+  LidarScanView,
   RoadDetectorView,
   type DetectorStatus,
-  type MountStatus,
+  type LidarScanHandle,
   type RecordingFinished,
   type RoadDetectorHandle,
 } from '../../modules/road-detector';
 import { Glass, GlassButton, GlassGroup } from '../components/glass';
+import { HeightCard } from '../components/heightCard';
 import { VEHICLE_SYMBOL } from '../components/ui';
-import { activeVehicle, isCalibrated, rideInfo, sizingInfo, useSetup } from '../state/setup';
+import { activeVehicle, isCalibrated, rideInfo, sizingInfo, updateVehicle, useSetup } from '../state/setup';
 import { distanceM, formatCoord, formatDuration } from '../domain/format';
 import type { GeoPoint } from '../domain/types';
 import { setRecording } from '../state/recording';
@@ -54,6 +57,8 @@ const LENSES: { deviceType: string; label: string }[] = [
 const LIDAR_APP = isLidarApp();
 /** RM LiDAR Wide app: 0.5x picture, LiDAR depth inside the dashed frame. */
 const LIDAR_WIDE_APP = isLidarWideApp();
+/** The LiDAR can measure the camera height while parked. The RM LiDAR apps read it by themselves. */
+const LIDAR_HEIGHT = !LIDAR_APP && LidarScanView != null && isLidarSupported();
 const DEFAULT_LENS = 'AVCaptureDeviceTypeBuiltInWideAngleCamera';
 /** Button text for the stabilisation the camera really uses (it can fall back to a weaker mode by itself). */
 const STEADY_LABEL: Record<string, string> = {
@@ -122,7 +127,7 @@ export default function InspectScreen() {
   const [savingWaiting, setSavingWaiting] = useState(false);
   const [savedNote, setSavedNote] = useState<string | null>(null);
   // A4 sheet check, opened from Vehicles (/?a4=1): take one photo with the ride camera.
-  const params = useLocalSearchParams<{ a4?: string }>();
+  const params = useLocalSearchParams<{ a4?: string; height?: string }>();
   const a4Mode = params.a4 === '1' && RoadDetectorView != null;
   const [a4Busy, setA4Busy] = useState(false);
   const [a4Error, setA4Error] = useState<string | null>(null);
@@ -158,7 +163,36 @@ export default function InspectScreen() {
   const vehicle = activeVehicle(setup);
   const vehicleInfo = useMemo(() => rideInfo(vehicle), [vehicle]);
   const sizing = useMemo(() => sizingInfo(vehicle), [vehicle]);
-  const mountWarning = shortMountWarning(status?.mount);
+  // Sizes follow the angle by themselves. Only a big change that stays (`moved`, 10° for 10 s) means the mount itself
+  // moved: then the height is measured again once the ride is stopped, because the LiDAR and the recording cannot use
+  // the camera at the same time.
+  const mount = status?.mount;
+  const moved = inspecting && mount?.moved === true;
+  const heightDue = vehicle?.heightDue != null;
+  const vehicleId = vehicle?.id;
+  useEffect(() => {
+    if (!moved || heightDue || !vehicleId) return;
+    updateVehicle(vehicleId, {
+      heightDue: { at: new Date().toISOString(), tiltDeg: mount?.tiltDiffDeg ?? 0, leanDeg: mount?.leanDiffDeg ?? 0 },
+    });
+  }, [moved, heightDue, vehicleId, mount?.tiltDiffDeg, mount?.leanDiffDeg]);
+  const lidar = useRef<LidarScanHandle>(null);
+  const [autoHeight, setAutoHeight] = useState(false);
+  const heightMode = LIDAR_HEIGHT && !inspecting && vehicle != null && (autoHeight || params.height === '1');
+  // The normal camera needs a moment to let go before the LiDAR can start.
+  const [lidarOn, setLidarOn] = useState(false);
+  useEffect(() => {
+    if (!heightMode) return;
+    const t = setTimeout(() => setLidarOn(true), 700);
+    return () => {
+      clearTimeout(t);
+      setLidarOn(false);
+    };
+  }, [heightMode]);
+  const closeHeight = () => {
+    setAutoHeight(false);
+    router.setParams({ height: undefined });
+  };
   const showControls = !inspecting || hudVisible;
 
   // Only one camera preview may be active; unmount it when the tab loses focus.
@@ -261,6 +295,7 @@ export default function InspectScreen() {
         .stopRecording()
         .then((r) => {
           if (r.stopped) setSaving(0);
+          if (heightDue && LIDAR_HEIGHT) setAutoHeight(true);
         })
         .catch((e: Error) => setSavedNote(`Recording failed: ${e.message}`));
     }
@@ -281,7 +316,8 @@ export default function InspectScreen() {
       : !status.modelLoaded
         ? { text: status.modelError ?? 'No model', dot: color.danger }
         : {
-            text: `Model ${status.fps.toFixed(0)}/s · ${status.inferenceMs.toFixed(0)} ms${status.cameraFps ? ` · cam ${Math.round(status.cameraFps)}` : ''}${status.lagMs ? ` · lag ${Math.round(status.lagMs)} ms` : ''}${status.display === 'live-preview' ? ' · live view' : ''}${status.thermal === 'serious' || status.thermal === 'critical' ? ' · hot' : ''}`,
+            // Short, so the top row stays one line while riding.
+            text: `${status.fps.toFixed(0)}/s${inspecting ? '' : ` · ${status.inferenceMs.toFixed(0)} ms`}${status.lagMs && status.lagMs > 500 ? ` · ${(status.lagMs / 1000).toFixed(1)} s late` : ''}${status.display === 'live-preview' ? ' · live view' : ''}${status.thermal === 'serious' || status.thermal === 'critical' ? ' · hot' : ''}`,
             dot: status.thermal === 'serious' || status.thermal === 'critical' ? color.accent : color.ok,
           };
 
@@ -361,7 +397,7 @@ export default function InspectScreen() {
         <RoadDetectorView
           ref={detector}
           style={StyleSheet.absoluteFill}
-          active={focused}
+          active={focused && !heightMode}
           lens={lens}
           focusLocked={focusLocked}
           stabilization={strongSteady ? 'strong' : 'standard'}
@@ -389,24 +425,15 @@ export default function InspectScreen() {
         />
       ) : null}
 
+      {focused && heightMode && lidarOn && LidarScanView ? (
+        <LidarScanView ref={lidar} style={StyleSheet.absoluteFill} active heightOnly />
+      ) : null}
+
       {/* Tap anywhere on the camera to show / hide the recording controls */}
       <Pressable style={StyleSheet.absoluteFill} onPress={onScreenTap} accessible={false} />
 
       <View pointerEvents="box-none" style={[styles.stage, stage]}>
-        <RoadGuide frame={roi} dim={inspecting && !hudVisible} />
-
-        {/* Mount check (test build): its own one-line banner under the top row, so it never moves the chips.
-            Stays on screen even while the controls are hidden. */}
-        {mountWarning ? (
-          <View pointerEvents="none" style={[styles.warnRow, { top: top + 42, left, right: right + RAIL_WIDTH + space.xl }]}>
-            <Glass style={styles.pill} tint="rgba(229,101,75,0.30)">
-              <SymbolView name="exclamationmark.triangle.fill" size={13} tintColor={color.danger} weight="medium" />
-              <Text style={styles.pillText} numberOfLines={1}>
-                {mountWarning}
-              </Text>
-            </Glass>
-          </View>
-        ) : null}
+        {heightMode ? null : <RoadGuide frame={roi} dim={inspecting && !hudVisible} />}
 
         {/* Top row: REC + timer stay visible while recording; status chips hide with the controls */}
         <View pointerEvents="none" style={[styles.topRow, { top, left, right: right + RAIL_WIDTH + space.xl }]}>
@@ -415,26 +442,51 @@ export default function InspectScreen() {
               <RecDot />
               <Text style={styles.pillMono}>{formatDuration(elapsed)}</Text>
               <Text style={styles.pillText}>· {lensLabel}</Text>
+              {moved && !showControls ? (
+                <SymbolView name="exclamationmark.triangle.fill" size={13} tintColor={color.accent} weight="medium" />
+              ) : null}
             </Glass>
           ) : null}
-          {showControls ? (
-            <GlassGroup style={styles.status} spacing={6}>
+          {showControls && !heightMode ? (
+            <GlassGroup style={[styles.status, LIDAR_APP && styles.statusWrap]} spacing={6}>
               <GpsChip gps={gps} />
               <Chip symbol="cpu" text={modelChip.text} dot={modelChip.dot} />
               {lidarChip ? <Chip symbol="ruler" text={lidarChip.text} dot={lidarChip.dot} /> : null}
               {LIDAR_WIDE_APP && l?.wideError ? (
                 <Chip symbol="exclamationmark.triangle" text={`0.5× off, using 1×: ${l.wideError}`} dot={color.danger} />
               ) : null}
-              <Chip
-                symbol={vehicle ? VEHICLE_SYMBOL[vehicle.vehicle] : 'questionmark'}
-                text={`${vehicle?.name ?? 'No vehicle set'}${vehicle && !isCalibrated(vehicle) ? (LIDAR_APP ? ' · not calibrated' : ' · not calibrated, no sizes') : ''}`}
-              />
+              {moved ? (
+                <Chip symbol="exclamationmark.triangle.fill" dot={color.accent} text={movedText(mount)} />
+              ) : inspecting && isCalibrated(vehicle) ? null : (
+                <Chip
+                  symbol={vehicle ? VEHICLE_SYMBOL[vehicle.vehicle] : 'questionmark'}
+                  dot={isCalibrated(vehicle) && !heightDue ? undefined : color.accent}
+                  text={
+                    !vehicle
+                      ? 'No vehicle set'
+                      : !isCalibrated(vehicle)
+                        ? LIDAR_APP
+                          ? 'Not calibrated'
+                          : 'Not calibrated, no sizes'
+                        : heightDue
+                          ? 'Measure height again'
+                          : vehicle.name
+                  }
+                />
+              )}
             </GlassGroup>
           ) : null}
 
         </View>
 
-        {showControls ? (
+        {heightMode && vehicle ? (
+          <View style={[styles.anchor, { left, top }]}>
+            {/* A new card for every opening, so an automatic one always starts from the beginning. */}
+            <HeightCard key={autoHeight ? 'auto' : 'manual'} lidar={lidar} vehicle={vehicle} auto={autoHeight} onClose={closeHeight} />
+          </View>
+        ) : null}
+
+        {showControls && !heightMode ? (
           <>
             {/* Right column, like the iOS Camera app in landscape: lens steps,
                 record / stop, focus lock */}
@@ -633,15 +685,11 @@ function RecDot() {
   return <Animated.View style={[styles.recDot, { opacity: pulse }]} />;
 }
 
-/** Short one-line text for the mount check (the native warning is long); '' when the mount is fine. */
-function shortMountWarning(m: MountStatus | undefined): string {
-  if (!m?.ready || !m.warning) return '';
-  if (m.holding === 'portrait') return 'Phone in portrait: turn it back to landscape';
-  if (m.tiltDiffDeg != null && Math.abs(m.tiltDiffDeg) > 3)
-    return `Mount tilt moved ${Math.abs(m.tiltDiffDeg).toFixed(1)}°: sizes off, recalibrate`;
-  if (m.leanDiffDeg != null && Math.abs(m.leanDiffDeg) > 4)
-    return `Mount turned ${Math.abs(m.leanDiffDeg).toFixed(1)}° sideways: recalibrate`;
-  return 'Mount moved: recalibrate';
+/** "Angle +12°": how far the tilt (or, if that is fine, the lean) is from the calibration. */
+function movedText(m: DetectorStatus['mount']): string {
+  const tilt = m?.tiltDiffDeg ?? 0;
+  const d = Math.abs(tilt) > 10 ? tilt : (m?.leanDiffDeg ?? 0);
+  return `Angle ${d >= 0 ? '+' : ''}${d.toFixed(0)}°`;
 }
 
 function Chip({ symbol, text, dot }: { symbol: SFSymbol; text: string; dot?: string }) {
@@ -649,7 +697,9 @@ function Chip({ symbol, text, dot }: { symbol: SFSymbol; text: string; dot?: str
     <Glass style={styles.pill}>
       {dot ? <View style={[styles.pillDot, { backgroundColor: dot }]} /> : null}
       <SymbolView name={symbol} size={13} tintColor={color.textMuted} weight="medium" />
-      <Text style={styles.pillText}>{text}</Text>
+      <Text style={styles.pillText} numberOfLines={1}>
+        {text}
+      </Text>
     </Glass>
   );
 }
@@ -710,8 +760,9 @@ const styles = StyleSheet.create({
   br: { bottom: 0, right: 0, borderBottomWidth: 2, borderRightWidth: 2, borderBottomRightRadius: 6 },
 
   topRow: { position: 'absolute', flexDirection: 'row', alignItems: 'flex-start', gap: space.sm },
-  warnRow: { position: 'absolute', alignItems: 'center' },
-  status: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, flexShrink: 1 },
+  status: { flexDirection: 'row', gap: space.sm, flexShrink: 1 },
+  /** The RM LiDAR apps have more to show. */
+  statusWrap: { flexWrap: 'wrap' },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -719,9 +770,10 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 7,
+    flexShrink: 1,
   },
   pillDot: { width: 7, height: 7, borderRadius: 4 },
-  pillText: { ...type.footnote, color: color.text },
+  pillText: { ...type.footnote, color: color.text, flexShrink: 1 },
   pillMono: { fontFamily: font.mono, fontSize: 14, color: color.text, fontVariant: ['tabular-nums'] },
   recDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: color.danger },
 
@@ -775,7 +827,7 @@ const styles = StyleSheet.create({
   a4Card: { maxWidth: 360, padding: space.md, gap: space.sm, borderRadius: 16 },
   a4Title: { ...type.headline, color: color.text },
   a4Buttons: { flexDirection: 'row', gap: space.sm },
-  a4Button: { paddingHorizontal: space.lg, height: 40, justifyContent: 'center' },
+  a4Button: { paddingHorizontal: space.lg, height: 40, borderRadius: 20, justifyContent: 'center' },
   tapHint: {
     position: 'absolute',
     ...type.caption,

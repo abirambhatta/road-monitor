@@ -27,6 +27,15 @@ public final class LidarScanModule: Module {
         view.setMaxRange(m: Float(value ?? 3))
       }
 
+      Prop("heightOnly") { (view: LidarScanView, value: Bool?) in
+        view.setHeightOnly(value ?? false)
+      }
+
+      /// Camera height above the road (parked, phone in its mount).
+      AsyncFunction("cameraHeight") { (view: LidarScanView, seconds: Double, promise: Promise) in
+        view.cameraHeight(seconds: seconds, promise: promise)
+      }.runOnQueue(.main)
+
       AsyncFunction("reset") { (view: LidarScanView) in
         view.reset()
       }.runOnQueue(.main)

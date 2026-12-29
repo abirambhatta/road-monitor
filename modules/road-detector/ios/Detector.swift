@@ -9,6 +9,8 @@ struct Detection {
   let cls: Int
   let conf: Float
   let rect: CGRect
+  /// False while the tracker is not sure of it yet (LabelStabiliser.isSure): drawn thin, without a label.
+  var sure = true
 
   var name: String { Detector.className(cls) }
 

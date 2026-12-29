@@ -6,14 +6,14 @@ import Foundation
 /// t = h / (g·d), where g is gravity in camera axes (x right, y down, z forward in the sensor's own frame).
 /// The box is the model's box, so the size includes its margin. Not validated against tape yet.
 struct SizerCalibration {
-  /// Camera height used (m): the A4-fitted height when the A4 check is newer than the tilt reading, else the tape.
+  /// Camera height used (m): the one saved for the vehicle (tape, LiDAR, or the A4 fit if it was chosen).
   var heightM: Double
-  /// Tilt correction from the A4 fit (degrees, + = further down), else 0.
+  /// Tilt correction that belongs to an A4-fitted height (degrees, + = further down), else 0.
   var tiltOffsetDeg: Double
   /// Tilt and lean read at calibration (degrees), for the "mount moved" warning.
   var calTiltDownDeg: Double?
   var calLeanDeg: Double?
-  /// "A4 check" or "tape only".
+  /// Where the height came from: "tape", "LiDAR", "A4 check" or "not recorded".
   var source: String
 
   /// From the app's JSON prop; nil when the vehicle is not calibrated.
@@ -23,7 +23,7 @@ struct SizerCalibration {
           let h = o["heightCm"] as? Double, h > 0 else { return nil }
     return SizerCalibration(heightM: h / 100, tiltOffsetDeg: o["tiltOffsetDeg"] as? Double ?? 0,
                             calTiltDownDeg: o["calTiltDownDeg"] as? Double, calLeanDeg: o["calLeanDeg"] as? Double,
-                            source: o["source"] as? String ?? "tape only")
+                            source: o["source"] as? String ?? "not recorded")
   }
 }
 
@@ -115,15 +115,24 @@ enum PotholeSizer {
   }
 }
 
-/// Watches the phone's tilt while the camera runs: a smoothed gravity for sizing, the live tilt and lean, and a
-/// warning when they move away from the calibration (mount knocked or turned). Forwards every sample to the ride
-/// being recorded, so only one motion manager runs. Samples arrive on RideMotion's queue.
+/// Watches the phone's tilt while the camera runs: the gravity at any moment of the last seconds for sizing, the live
+/// tilt and lean, and a sign when the mount has clearly been moved. Forwards every sample to the ride being
+/// recorded, so only one motion manager runs. Samples arrive on RideMotion's queue.
 final class MountWatch {
+  /// Normal riding changes the angle all the time and sizes follow it, so only a change this large, held this long,
+  /// counts as a moved mount. On the four rides of 23 December the tilt (2 s average) was never more than 7.7° from
+  /// the calibration, and the lean averaged over 10 s never more than 12°.
+  static let movedTiltDeg = 10.0
+  static let movedLeanDeg = 15.0
+  static let movedSeconds = 10.0
   private let motion = RideMotion()
   private let lock = NSLock()
   private var g = SIMD3<Double>(0, 0, 0)       // fast average (about 0.3 s): sizing
   private var gSlow = SIMD3<Double>(0, 0, 0)   // slow average (about 2 s): the mount-moved check
   private var samples = 0
+  /// The last 6 s of raw gravity: strong stabilisation hands over pictures more than a second late.
+  private var recent: [(t: Double, g: SIMD3<Double>)] = []
+  private var farSince: Double?                // since when the angle has been far from the calibration
   private var running = false
   private weak var recorder: RideRecorder?
 
@@ -132,6 +141,8 @@ final class MountWatch {
     guard !running else { return }
     running = true
     samples = 0
+    recent.removeAll()
+    farSince = nil
     motion.start(hz: 30) { [weak self] s in self?.add(s) }
   }
 
@@ -153,46 +164,50 @@ final class MountWatch {
     g += (v - g) * 0.1
     gSlow += (v - gSlow) * (1.0 / 60)
     samples += 1
+    recent.append((t: s.time, g: v))
+    if recent.count > 240, let last = recent.last {
+      recent.removeAll { last.t - $0.t > 6 }
+    }
     let rec = recorder
     lock.unlock()
     rec?.logMotion(s)
   }
 
-  /// Smoothed gravity (device axes, g), or nil before the first readings.
-  var gravity: SIMD3<Double>? {
+  /// Gravity at the moment a picture was taken (`t`: host clock, seconds): the average of the readings within 0.15 s.
+  /// The newest smoothed value when there are none that old.
+  func gravity(at t: Double) -> SIMD3<Double>? {
     lock.lock(); defer { lock.unlock() }
-    return samples >= 5 ? g : nil
+    guard samples >= 5 else { return nil }
+    var sum = SIMD3<Double>(0, 0, 0)
+    var n = 0.0
+    for s in recent.reversed() {
+      if s.t < t - 0.15 { break }
+      if s.t <= t + 0.15 { sum += s.g; n += 1 }
+    }
+    return n > 0 ? sum / n : g
   }
 
-  /// Live tilt, lean and the warning text ("" when fine). Thresholds: 3° tilt, 4° lean, after 2 s of readings.
+  /// Live tilt and lean, their change since the calibration, and `moved` when that change is large and stays.
+  /// Called a few times a second while the camera runs.
   func check(_ cal: SizerCalibration?) -> [String: Any] {
-    lock.lock()
-    let n = samples, gs = gSlow
-    lock.unlock()
-    guard n >= 60 else { return ["ready": false] }
-    let a = RideMotion.angles(gx: gs.x, gy: gs.y, gz: gs.z)
+    lock.lock(); defer { lock.unlock() }
+    guard samples >= 60, let now = recent.last?.t else { return ["ready": false] }
+    let a = RideMotion.angles(gx: gSlow.x, gy: gSlow.y, gz: gSlow.z)
+    func r1(_ v: Double) -> Double { (v * 10).rounded() / 10 }
     var out: [String: Any] = [
-      "ready": true,
-      "tiltNowDeg": (a.tiltDown * 10).rounded() / 10,
-      "leanNowDeg": (a.lean * 10).rounded() / 10,
-      "holding": a.holding,
+      "ready": true, "tiltNowDeg": r1(a.tiltDown), "leanNowDeg": r1(a.lean), "holding": a.holding,
     ]
-    var warn: [String] = []
-    if a.holding == "portrait" { warn.append("Phone is in portrait: put it back in landscape") }
-    if let cal, let t = cal.calTiltDownDeg {
-      let d = a.tiltDown - t
-      out["tiltDiffDeg"] = (d * 10).rounded() / 10
-      if abs(d) > 3 {
-        warn.append(String(format: "Tilt changed: %.1f° now, %.1f° when calibrated. Sizes are off; recalibrate",
-                           a.tiltDown, t))
-      }
+    var far = false
+    if let t = cal?.calTiltDownDeg {
+      out["tiltDiffDeg"] = r1(a.tiltDown - t)
+      far = far || abs(a.tiltDown - t) > MountWatch.movedTiltDeg
     }
-    if let cal, let l = cal.calLeanDeg {
-      let d = a.lean - l
-      out["leanDiffDeg"] = (d * 10).rounded() / 10
-      if abs(d) > 4 { warn.append(String(format: "Mount turned sideways by %.1f°: recalibrate", d)) }
+    if let l = cal?.calLeanDeg {
+      out["leanDiffDeg"] = r1(a.lean - l)
+      far = far || abs(a.lean - l) > MountWatch.movedLeanDeg
     }
-    out["warning"] = warn.joined(separator: ". ")
+    if far { farSince = farSince ?? now } else { farSince = nil }
+    out["moved"] = farSince.map { now - $0 >= MountWatch.movedSeconds } ?? false
     return out
   }
 }

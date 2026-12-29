@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { PotholeRecord } from '../../modules/road-detector';
-import { isUnsure } from '../domain/priority';
+import { isUnsure, kindOf } from '../domain/priority';
 import { formatKg, repairFor } from '../domain/repair';
 import { ROAD_COLOR, ROAD_LABEL, ROAD_PRIORITY, type RoadMatch } from '../domain/roads';
 import { videoTime } from '../state/rides';
@@ -46,7 +46,7 @@ export function PotholeRow({
       <View style={styles.main}>
         <Text style={styles.title}>
           {rank != null ? `${rank}. ` : ''}
-          {isUnsure(p) ? 'Check' : 'Pothole'} #{p.id}
+          {isUnsure(p) ? `${kindOf(p)}?` : kindOf(p)} #{p.id}
           {deep != null ? <Text style={styles.depth}> · {deep < 1.5 ? 'nearly flat' : `≈${Math.round(deep)} cm deep`}</Text> : null}
         </Text>
         {road ? (

@@ -38,6 +38,7 @@ typedef struct {
   double depth_high;       ///< how well the frames agree
   double road_scatter;     ///< quartile range of the road points around the flat surface
   double baseline;         ///< furthest camera movement used
+  int32_t baseline_frame;  ///< the frame (index in `frames`) it belongs to; -1 when there is none
   double beside_left;      ///< same measurement on plain road left and right of the box (should be near 0);
   double beside_right;     ///< NaN when there was no room or no texture
   double normal[3];        ///< road direction found (unit, camera axes: x right, y down, z forward), pointing down

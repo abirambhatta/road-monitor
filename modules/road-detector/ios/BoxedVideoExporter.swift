@@ -7,7 +7,7 @@ import Photos
 /// using detections.jsonl. Done after recording instead of live, so the ride itself only
 /// pays for one hardware-encoded video stream (less heat and battery on long rides).
 enum BoxedVideoExporter {
-  private struct Frame { let t: Double; let boxes: [(cls: Int, conf: Double, rect: CGRect)] }
+  private struct Frame { let t: Double; let boxes: [(cls: Int, conf: Double, rect: CGRect, sure: Bool)] }
 
   static let colors: [CGColor] = [
     CGColor(red: 0.95, green: 0.27, blue: 0.23, alpha: 1),  // pothole: red
@@ -79,7 +79,7 @@ enum BoxedVideoExporter {
               let x2 = b["x2"] as? Double, let y2 = b["y2"] as? Double else { return nil }
         return (c, p, CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1))
       }
-      frames.append(Frame(t: t, boxes: parsed.map { (cls: $0.0, conf: $0.1, rect: $0.2) }))
+      frames.append(Frame(t: t, boxes: parsed.map { (cls: $0.0, conf: $0.1, rect: $0.2, sure: true) }))
     }
     return frames.sorted { $0.t < $1.t }
   }
@@ -92,7 +92,7 @@ enum BoxedVideoExporter {
     return raw.map { (f: Frame) -> Frame in
       let dets = f.boxes.map { Detection(cls: $0.cls, conf: Float($0.conf), rect: $0.rect) }
       let shown = stab.update(dets, time: f.t)
-      return Frame(t: f.t, boxes: shown.filter { $0.name != "patch" }.map { (cls: $0.cls, conf: Double($0.conf), rect: $0.rect) })
+      return Frame(t: f.t, boxes: shown.filter { $0.name != "patch" }.map { (cls: $0.cls, conf: Double($0.conf), rect: $0.rect, sure: $0.sure) })
     }
   }
 
@@ -160,7 +160,7 @@ enum BoxedVideoExporter {
     progress(1)
   }
 
-  private static func draw(_ boxes: [(cls: Int, conf: Double, rect: CGRect)], on pb: CVPixelBuffer, upsideDown: Bool) {
+  private static func draw(_ boxes: [(cls: Int, conf: Double, rect: CGRect, sure: Bool)], on pb: CVPixelBuffer, upsideDown: Bool) {
     CVPixelBufferLockBaseAddress(pb, [])
     defer { CVPixelBufferUnlockBaseAddress(pb, []) }
     let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
@@ -180,8 +180,9 @@ enum BoxedVideoExporter {
       let r = CGRect(x: b.rect.minX * CGFloat(w), y: b.rect.minY * CGFloat(h),
                      width: b.rect.width * CGFloat(w), height: b.rect.height * CGFloat(h))
       ctx.setStrokeColor(color)
-      ctx.setLineWidth(line)
+      ctx.setLineWidth(b.sure ? line : line / 3)
       ctx.stroke(r)
+      guard b.sure else { continue }   // not sure yet: a thin box without a label, as on the live screen
       label("\(Detector.className(b.cls)) \(String(format: "%.2f", b.conf))", at: r, color: color,
             fontSize: fontSize, ctx: ctx, upsideDown: upsideDown)
     }

@@ -39,6 +39,14 @@ final class LidarScanView: ExpoView, ARSessionDelegate {
   private var lastCam = SIMD3<Float>(0, 0, 0)
   private var errorText: String?
 
+  // Camera height (parked): one height per depth picture while `heightOn`. workQueue.
+  private var heightOnly = false
+  private var heightOn = false
+  private var heights: [RMRoadPlane] = []
+  private var heightGravity: GravityMean?
+  // Main thread.
+  private var heightBusy = false
+
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     clipsToBounds = true
@@ -89,6 +97,11 @@ final class LidarScanView: ExpoView, ARSessionDelegate {
     workQueue.async { self.measure.settings.maxRangeM = max(0.5, min(m, 5)) }
   }
 
+  /// Only the camera height is wanted: no road map and no points drawn.
+  func setHeightOnly(_ on: Bool) {
+    workQueue.async { self.heightOnly = on }
+  }
+
   private func updateRunning() {
     let want = active && window != nil
     if want && !running {
@@ -136,6 +149,92 @@ final class LidarScanView: ExpoView, ARSessionDelegate {
     }
   }
 
+  // MARK: camera height
+
+  /// Height of the camera above the road, with the phone in its mount and the vehicle still: the middle value of the
+  /// depth pictures of `seconds`, plus the tilt and lean at that time (motion sensors). Resolves with ok = false and
+  /// a reason when it is not usable. Not checked against a tape yet. Main thread.
+  func cameraHeight(seconds: Double, promise: Promise) {
+    guard running, !heightBusy else {
+      promise.reject("ERR_LIDAR_HEIGHT", heightBusy ? "Already measuring" : "The LiDAR is not running")
+      return
+    }
+    heightBusy = true
+    let gravity = GravityMean()
+    let motion = RideMotion()
+    motion.start(hz: 50) { gravity.add($0) }
+    workQueue.async {
+      self.heights = []
+      self.heightGravity = gravity
+      self.heightOn = true
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+      motion.stop()
+      self.heightBusy = false
+      self.workQueue.async {
+        self.heightOn = false
+        self.heightGravity = nil
+        promise.resolve(Self.heightResult(self.heights, gravity: gravity))
+      }
+    }
+  }
+
+  private static func heightResult(_ all: [RMRoadPlane], gravity: GravityMean) -> [String: Any] {
+    func no(_ why: String) -> [String: Any] { ["ok": false, "error": why] }
+    guard let g = gravity.mean else { return no("No motion sensor readings") }
+    let a = RideMotion.angles(gx: g.x, gy: g.y, gz: g.z)
+    if a.holding == "portrait" { return no("The phone is upright. Mount it sideways, as when riding.") }
+    if gravity.spreadDeg > 2 { return no("The phone moved while measuring. Keep the vehicle still and try again.") }
+    let good = all.filter { $0.issue == Int32(RM_PLANE_OK.rawValue) }
+    guard good.count >= 10, good.count * 2 >= all.count else {
+      return no("The LiDAR did not find the road. Point the phone at clear, dry road, out of strong sun if possible.")
+    }
+    func at(_ q: Double, _ v: [Double]) -> Double {
+      let s = v.sorted()
+      return s[min(s.count - 1, Int(Double(s.count - 1) * q + 0.5))]
+    }
+    let h = good.map { $0.height_m * 100 }
+    let mid = at(0.5, h), low = at(0.1, h), high = at(0.9, h), slope = at(0.5, good.map { $0.slope_deg })
+    if high - low > 3 { return no("The readings do not agree (\(Int(low.rounded()))-\(Int(high.rounded())) cm). Try again.") }
+    if slope > 5 { return no("The road looks sloped. Park on flat, level road and try again.") }
+    func r1(_ v: Double) -> Double { (v * 10).rounded() / 10 }
+    return [
+      "ok": true, "heightCm": r1(mid), "lowCm": r1(low), "highCm": r1(high), "slopeDeg": r1(slope),
+      "nearM": r1(at(0.5, good.map { $0.near_m })), "farM": r1(at(0.5, good.map { $0.far_m })),
+      "pictures": good.count, "tiltDownDeg": r1(a.tiltDown), "leanDeg": r1(a.lean), "holding": a.holding,
+    ]
+  }
+
+  /// One depth picture. workQueue.
+  private func addHeight(_ data: ARDepthData, camera: ARCamera) {
+    guard let g = heightGravity?.mean else { return }
+    let map = data.depthMap
+    CVPixelBufferLockBaseAddress(map, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+    let conf = data.confidenceMap
+    if let conf { CVPixelBufferLockBaseAddress(conf, .readOnly) }
+    defer { if let conf { CVPixelBufferUnlockBaseAddress(conf, .readOnly) } }
+    guard let base = CVPixelBufferGetBaseAddress(map) else { return }
+    let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map)
+    var confBase: UnsafePointer<UInt8>?
+    var confRow = 0
+    if let conf, CVPixelBufferGetWidth(conf) == w, CVPixelBufferGetHeight(conf) == h,
+       let cb = CVPixelBufferGetBaseAddress(conf) {
+      confBase = UnsafePointer(cb.assumingMemoryBound(to: UInt8.self))
+      confRow = CVPixelBufferGetBytesPerRow(conf)
+    }
+    let res = camera.imageResolution, k = camera.intrinsics
+    let sx = Double(w) / Double(res.width), sy = Double(h) / Double(res.height)
+    let c = PotholeSizer.gravityInCamera(g, offsetDeg: 0)
+    let down = [c.x, c.y, c.z]
+    var out = RMRoadPlane()
+    _ = rm_camera_height(UnsafePointer(base.assumingMemoryBound(to: Float.self)), Int32(w), Int32(h),
+                         Int32(CVPixelBufferGetBytesPerRow(map) / MemoryLayout<Float>.stride), confBase, Int32(confRow),
+                         Double(k[0][0]) * sx, Double(k[1][1]) * sy, Double(k[2][0]) * sx, Double(k[2][1]) * sy,
+                         down, &out)
+    heights.append(out)
+  }
+
   // MARK: ARSessionDelegate (workQueue)
 
   func session(_ session: ARSession, didUpdate frame: ARFrame) {
@@ -143,6 +242,11 @@ final class LidarScanView: ExpoView, ARSessionDelegate {
     guard t - lastProcessed >= 0.1 else { return }
     lastProcessed = t
     let camera = frame.camera
+    if heightOnly {
+      // A parked phone never reaches "normal" tracking (that needs movement); one depth picture alone is enough here.
+      if heightOn, let depth = frame.sceneDepth { addHeight(depth, camera: camera) }
+      return
+    }
     switch camera.trackingState {
     case .normal: tracking = "normal"
     case .notAvailable: tracking = "not available"
@@ -337,5 +441,33 @@ final class LidarScanView: ExpoView, ARSessionDelegate {
     let url = dir.appendingPathComponent("scan.json")
     try data.write(to: url)
     return url.path
+  }
+}
+
+/// Average gravity (device axes) and how much the tilt moved, while a measurement runs.
+private final class GravityMean {
+  private let lock = NSLock()
+  private var sum = SIMD3<Double>(0, 0, 0)
+  private var count = 0.0
+  private var low = Double.infinity
+  private var high = -Double.infinity
+
+  func add(_ s: RideMotion.Sample) {
+    let tilt = RideMotion.angles(gx: s.gx, gy: s.gy, gz: s.gz).tiltDown
+    lock.lock(); defer { lock.unlock() }
+    sum += SIMD3(s.gx, s.gy, s.gz)
+    count += 1
+    low = min(low, tilt)
+    high = max(high, tilt)
+  }
+
+  var mean: SIMD3<Double>? {
+    lock.lock(); defer { lock.unlock() }
+    return count > 0 ? sum / count : nil
+  }
+
+  var spreadDeg: Double {
+    lock.lock(); defer { lock.unlock() }
+    return count > 0 ? high - low : 0
   }
 }

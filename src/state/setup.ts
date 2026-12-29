@@ -10,8 +10,14 @@ export type Vehicle = {
   name: string;
   vehicle: 'car' | 'motorbike' | 'bus' | 'truck';
   mount: MountPosition;
-  /** Tape-measured height of the camera lens above the road, in cm. */
+  /** Height of the camera lens above the road, in cm. */
   heightCm: number | null;
+  /** How that height was measured; missing for heights saved before 29 Dec 2026. */
+  heightFrom?: 'tape' | 'LiDAR' | 'A4 check';
+  /** ISO time the height was saved. */
+  heightAt?: string;
+  /** Set when a ride noticed that the mount had clearly been moved: the height should be measured again. */
+  heightDue?: { at: string; tiltDeg: number; leanDeg: number } | null;
   /** Camera tilt below the horizon, from the motion sensors (degrees). */
   tiltDownDeg: number | null;
   /** Sideways lean of the picture, from the motion sensors (degrees, 0 = level). */
@@ -124,21 +130,32 @@ export function removeVehicle(id: string) {
   });
 }
 
+/** Saves a newly measured camera height; any "measure again" note is done with. */
+export function setHeight(id: string, heightCm: number, heightFrom: NonNullable<Vehicle['heightFrom']>, more: Partial<Vehicle> = {}) {
+  updateVehicle(id, {
+    heightCm: Math.round(heightCm * 10) / 10,
+    heightFrom,
+    heightAt: new Date().toISOString(),
+    heightDue: null,
+    ...more,
+  });
+}
+
 /**
  * Calibration for pothole sizes (test build), as JSON for the camera view; undefined when not calibrated.
- * Uses the A4 check's fitted height and tilt correction when that check is newer than the tilt reading (it then
- * also absorbs focal-length and crop errors); otherwise the tape height with no correction.
+ * Always the height saved for the vehicle. The A4 check only checks it, unless its fitted height was chosen: then
+ * the tilt correction fitted together with that height is used too, until the tilt is read again.
  */
 export function sizingInfo(v: Vehicle | undefined): string | undefined {
   if (!v || !isCalibrated(v)) return undefined;
   const a4 = v.a4;
-  const a4Newer = a4 != null && a4.fitHeightCm != null && (!v.tiltReadAt || a4.at >= v.tiltReadAt);
+  const useFit = v.heightFrom === 'A4 check' && a4 != null && (!v.tiltReadAt || a4.at >= v.tiltReadAt);
   return JSON.stringify({
-    heightCm: a4Newer ? a4!.fitHeightCm : v.heightCm,
-    tiltOffsetDeg: a4Newer ? (a4!.fitTiltOffsetDeg ?? 0) : 0,
+    heightCm: v.heightCm,
+    tiltOffsetDeg: useFit ? (a4.fitTiltOffsetDeg ?? 0) : 0,
     calTiltDownDeg: v.tiltDownDeg,
     calLeanDeg: v.leanDeg,
-    source: a4Newer ? 'A4 check' : 'tape only',
+    source: v.heightFrom ?? 'not recorded',
   });
 }
 
@@ -151,6 +168,8 @@ export function rideInfo(v: Vehicle | undefined): string {
           vehicle: v.vehicle,
           mount: v.mount,
           cameraHeightCm: v.heightCm,
+          heightFrom: v.heightFrom,
+          heightAt: v.heightAt,
           tiltDownDeg: v.tiltDownDeg,
           leanDeg: v.leanDeg,
           tiltReadAt: v.tiltReadAt,

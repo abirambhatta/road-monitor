@@ -8,7 +8,7 @@ import { deleteRide, writeExport } from '../../../modules/road-detector';
 import { ListRow, PotholeRow, Segment, Stat, Stats } from '../../components/rideList';
 import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { toCsv, toGeoJson } from '../../domain/export';
-import { isUnsure, rankPotholes } from '../../domain/priority';
+import { DAMAGE, heightDoubt, isUnsure, rankPotholes, recordsOf, type Damage } from '../../domain/priority';
 import { ROADS_CREDIT } from '../../domain/roads';
 import { jobLabel, startRideJob, useRideJobs } from '../../state/rideJobs';
 import { dayLabel, formatDistance, formatMinutes, rideDay, rideTime, useRideDays, useRideDetails } from '../../state/rides';
@@ -29,6 +29,7 @@ export default function RideScreen() {
   const { job, done } = useRideJobs();
   const [order, setOrder] = useState<'ride' | 'priority'>('ride');
   const [showBrief, setShowBrief] = useState(false);
+  const [kind, setKind] = useState<Damage>('potholes');
 
   useEffect(() => (done > 0 ? reload() : undefined), [done, reload]);
 
@@ -37,9 +38,9 @@ export default function RideScreen() {
   const { details, error: readError } = useRideDetails(one);
   const d = r ? details?.[r.folder] : undefined;
   const ranked = useMemo(() => {
-    const all = rankPotholes((d?.potholes ?? []).map((p) => ({ p, folder })));
+    const all = rankPotholes(recordsOf(d, kind).map((p) => ({ p, folder })));
     return order === 'priority' ? all : all.sort((a, b) => Number(isUnsure(a.p)) - Number(isUnsure(b.p)) || a.p.t_best - b.p.t_best);
-  }, [d, folder, order]);
+  }, [d, folder, order, kind]);
 
   if (!r) {
     return (
@@ -56,6 +57,9 @@ export default function RideScreen() {
 
   const brief = ranked.filter((x) => isUnsure(x.p)).length;
   const list = showBrief ? ranked : ranked.filter((x) => !isUnsure(x.p));
+  const sure = (k: Damage) => recordsOf(d, k).filter((p) => !isUnsure(p)).length;
+  const kinds = DAMAGE.map(([k, label]) => [k, `${label} ${sure(k)}`] as const);
+  const doubt = heightDoubt(d);
   const mine = job?.folder === r.folder ? job : null;
   const needsDepths = r.hasCleanVideo && r.potholes > 0 && r.hasDepths === false;
   const needsVideo = r.hasCleanVideo && !r.hasBoxedVideo;
@@ -112,7 +116,7 @@ export default function RideScreen() {
   const head = (
     <View style={styles.head}>
       <Stats>
-        <Stat value={!r.hasPotholeRecords ? '-' : d ? String(ranked.length - brief) : '…'} label="Potholes" />
+        <Stat value={!r.hasPotholeRecords ? '-' : d ? String(sure('potholes')) : '…'} label="Potholes" />
         <Stat value={r.distanceM > 0 ? formatDistance(r.distanceM) : '-'} label="Ridden (GPS)" />
         <Stat value={formatMinutes(r.durationS) ?? '-'} label="Time" />
       </Stats>
@@ -161,6 +165,18 @@ export default function RideScreen() {
         </Group>
       ) : null}
 
+      {doubt ? (
+        <Group footer="Rough check from the video and the GPS speed. Sizes and depths grow with the height, so measure it again on the Vehicles tab if you are not sure of it.">
+          <Row
+            icon="exclamationmark.triangle"
+            iconTint={color.accent}
+            label="The camera height may be wrong"
+            detail={`The ride looks like about ${Math.round(doubt.gpsCm)} cm; ${Math.round(doubt.usedCm)} cm was used`}
+          />
+        </Group>
+      ) : null}
+
+      {d?.others?.length ? <Segment options={kinds} value={kind} onChange={setKind} /> : null}
       {ranked.length > 1 ? <Segment options={ORDERS} value={order} onChange={setOrder} /> : null}
     </View>
   );
@@ -194,14 +210,14 @@ export default function RideScreen() {
                 : !d
                   ? 'Loading…'
                   : brief
-                    ? 'No potholes the app is sure about'
-                    : 'No potholes found on this ride'}
+                    ? 'Nothing the app is sure about'
+                    : `No ${kind} found on this ride`}
           </Text>
         }
         ListFooterComponent={
           <View style={styles.foot}>
             {brief ? (
-              <Group footer="Seen only briefly. Often a shadow, stain or speed bump, but some are real.">
+              <Group footer="Seen only briefly, or the app was not confident. Often a stain, cloth or shadow, but some are real.">
                 <Row
                   icon="questionmark.circle"
                   iconTint={color.textFaint}

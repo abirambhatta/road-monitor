@@ -37,10 +37,10 @@ import Foundation
 /// 39 → 58. Settings were not tuned further on this one video.
 ///
 /// Pothole records (added 2026-12-09, not in the Python version; they do not change the boxes drawn):
-/// for each confirmed object labelled pothole, the closest clear view is kept (the largest raw box that does
+/// for each confirmed object that is not a patch, the closest clear view is kept (the largest raw box that does
 /// not touch the frame edge). When the object is forgotten, or on `flushPotholes()`, it is handed out once as
 /// a `Finished` record. `lastTrackIds` gives the object id of each detection in the last update, and
-/// `lastNewBest` the pothole ids whose closest view improved in that frame (so the caller can measure
+/// `lastNewBest` the object ids whose closest view improved in that frame (so the caller can measure
 /// its size there). The photo is chosen separately from `lastPotholeViews` (since 2026-12-22): the closest view is
 /// often blurred or cut off, which is bad for a photo but still the best place to measure from.
 final class LabelStabiliser {
@@ -122,8 +122,15 @@ final class LabelStabiliser {
   /// objects). Its pothole record is unaffected.
   var exitAt: CGFloat = 0.97
 
-  /// Class id that gets pothole records.
+  /// Class id of a pothole.
   var potholeClass = 0
+  /// Classes that get a record: all but patches (3), which are only tracked so they are not mistaken for potholes.
+  var recordClasses: Set<Int> = [0, 1, 2, 4]
+  /// Sure enough to count: matched in this many frames and this confident in its closest view. The same limits as
+  /// isUnsure in src/domain/priority.ts and RideStore.unsure. On the rides of 23 December (101 records sorted by
+  /// eye, not ground truth) this keeps 19 of 29 real potholes and 12 of 41 wrong ones; the rest go to "to check".
+  static let sureHits = 8
+  static let sureConf: Float = 0.4
   /// A view whose box comes this close (frame fraction) to an edge is cut off; a clear view always wins over it.
   var edgeMargin: CGFloat = 0.01
   /// A new photo is asked for only when the kept view is this much larger than the last photo (or newly clear).
@@ -132,12 +139,19 @@ final class LabelStabiliser {
   private var tracks: [Track] = []
   private var nextId = 1
   private(set) var lastTrackIds: [Int] = []
-  private(set) var lastNewBest: [(id: Int, rect: CGRect)] = []
+  private(set) var lastNewBest: [(id: Int, cls: Int, rect: CGRect, conf: Float)] = []
   /// Every confirmed pothole the model saw in the last update, for choosing its photo.
   private(set) var lastPotholeViews: [(id: Int, rect: CGRect, conf: Float)] = []
-  /// Potholes confirmed this ride (each counted once).
-  private(set) var potholeCount = 0
+  /// Potholes the app is sure about this ride (each counted once); the same number History shows afterwards.
+  var potholeCount: Int {
+    surePotholes + tracks.filter { $0.confirmed && $0.label == potholeClass && isSure($0) }.count
+  }
+  private var surePotholes = 0   // those that already left view
   private var finished: [Finished] = []
+
+  private func isSure(_ k: Track) -> Bool {
+    k.hits >= Self.sureHits && k.viewT >= 0 && k.viewConf >= Self.sureConf
+  }
 
   func reset() {
     tracks.removeAll()
@@ -145,18 +159,18 @@ final class LabelStabiliser {
     lastTrackIds = []
     lastNewBest = []
     lastPotholeViews = []
-    potholeCount = 0
+    surePotholes = 0
     finished = []
   }
 
-  /// Potholes that left view since the last call.
+  /// Objects that left view since the last call.
   func takeFinished() -> [Finished] {
     let f = finished
     finished = []
     return f
   }
 
-  /// End of the ride: every pothole still being tracked, plus any not yet taken.
+  /// End of the ride: every object still being tracked, plus any not yet taken.
   func flushPotholes() -> [Finished] {
     for k in tracks { finish(k) }
     tracks.removeAll()
@@ -164,7 +178,8 @@ final class LabelStabiliser {
   }
 
   private func finish(_ k: Track) {
-    guard k.confirmed, k.label == potholeClass, k.viewT >= 0 else { return }
+    guard k.confirmed, recordClasses.contains(k.label), k.viewT >= 0 else { return }
+    if k.label == potholeClass && isSure(k) { surePotholes += 1 }
     finished.append(Finished(id: k.id, label: k.label, firstT: k.firstT, lastT: k.last, hits: k.hits,
                              bestT: k.viewT, bestRect: k.viewRect, bestConf: k.viewConf, viewClear: k.viewClear))
   }
@@ -208,7 +223,6 @@ final class LabelStabiliser {
       if confirmHits <= 1 {
         k.confirmed = true
         k.label = d.cls
-        if k.label == potholeClass { potholeCount += 1 }
       }
       if k.confirmed { keepView(&k, d, t) }
       tracks.append(k)
@@ -226,10 +240,10 @@ final class LabelStabiliser {
     var coasting: [Detection] = []
     for k in tracks where k.confirmed && !k.exited {
       if k.last == t {
-        shown.append(Detection(cls: k.label, conf: k.conf, rect: k.raw))
+        shown.append(Detection(cls: k.label, conf: k.conf, rect: k.raw, sure: isSure(k)))
       } else if t - k.last <= coastS && k.hits >= coastMinHits {
         let b = k.predicted(t)
-        if inside(b) && !leaving(b, vy: k.vy) { coasting.append(Detection(cls: k.label, conf: k.conf, rect: b)) }
+        if inside(b) && !leaving(b, vy: k.vy) { coasting.append(Detection(cls: k.label, conf: k.conf, rect: b, sure: isSure(k))) }
       }
     }
     // A predicted box on top of a box seen now is the same object drawn twice.
@@ -250,12 +264,12 @@ final class LabelStabiliser {
     vehicleAtTop ? (vy < 0 && b.minY < 1 - leaveAt) : (vy > 0 && b.maxY > leaveAt)
   }
 
-  /// Keeps the closest view of a confirmed pothole: the largest raw box, and a box clear of the frame edge
+  /// Keeps the closest view of a confirmed object: the largest raw box, and a box clear of the frame edge
   /// always beats one that touches it (a cut-off box is kept only until a clear one arrives).
   private func keepView(_ k: inout Track, _ d: Detection, _ t: Double) {
-    guard k.confirmed, k.label == potholeClass else { return }
+    guard k.confirmed, recordClasses.contains(k.label) else { return }
     let r = d.rect
-    lastPotholeViews.append((id: k.id, rect: r, conf: d.conf))
+    if k.label == potholeClass { lastPotholeViews.append((id: k.id, rect: r, conf: d.conf)) }
     let area = r.width * r.height
     let clear = r.minX > edgeMargin && r.minY > edgeMargin && r.maxX < 1 - edgeMargin && r.maxY < 1 - edgeMargin
     let better = k.viewT < 0 || (clear && !k.viewClear) ||
@@ -268,7 +282,7 @@ final class LabelStabiliser {
     k.viewClear = clear
     if newlyClear || k.photoArea == 0 || area >= k.photoArea * photoGrowth {
       k.photoArea = area
-      lastNewBest.append((id: k.id, rect: r))
+      lastNewBest.append((id: k.id, cls: k.label, rect: r, conf: d.conf))
     }
   }
 
@@ -297,7 +311,6 @@ final class LabelStabiliser {
     if !k.confirmed && k.hits >= confirmHits {
       k.confirmed = true
       k.label = k.votes.max { $0.value < $1.value }?.key ?? d.cls
-      if k.label == potholeClass { potholeCount += 1 }
     }
   }
 

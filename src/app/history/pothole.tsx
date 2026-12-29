@@ -5,7 +5,7 @@ import { Image, Linking, ScrollView, StyleSheet, Text, View } from 'react-native
 import { readRide, type RideDetail } from '../../../modules/road-detector';
 import { EmptyState, Group, Row, ui, useContentStyle } from '../../components/ui';
 import { formatCoord, googleMapsUrl } from '../../domain/format';
-import { isUnsure } from '../../domain/priority';
+import { isUnsure, kindOf } from '../../domain/priority';
 import { formatKg, formatLitres, repairFor } from '../../domain/repair';
 import { ROAD_COLOR, ROAD_LABEL, ROAD_PRIORITY, ROADS_CREDIT, roadAt } from '../../domain/roads';
 import { dayLabel, rideDay, rideTime, videoTime } from '../../state/rides';
@@ -38,7 +38,7 @@ export default function PotholeDetail() {
   }, [folder]);
 
   const ride = loaded?.folder === folder ? loaded.ride : null;
-  const p = ride?.potholes.find((x) => String(x.id) === id);
+  const p = [...(ride?.potholes ?? []), ...(ride?.others ?? [])].find((x) => String(x.id) === id);
 
   if (loaded && !p) {
     return (
@@ -54,12 +54,13 @@ export default function PotholeDetail() {
 
   const placed = p.lat != null && p.lon != null;
   const where = placed ? { latitude: p.lat as number, longitude: p.lon as number } : null;
-  const repair = repairFor(p, mix);
+  const isPothole = p.class === 'pothole';
+  const repair = isPothole ? repairFor(p, mix) : null;
   const road = where ? roadAt(where.latitude, where.longitude, p.course_deg) : null;
 
   return (
     <ScrollView style={ui.screen} contentContainerStyle={content} contentInsetAdjustmentBehavior="automatic">
-      <Stack.Screen options={{ title: `Pothole #${p.id}` }} />
+      <Stack.Screen options={{ title: `${kindOf(p)} #${p.id}` }} />
 
       {p.photoPath ? (
         <Image source={{ uri: `file://${p.photoPath}` }} style={styles.photo} resizeMode="contain" />
@@ -73,7 +74,7 @@ export default function PotholeDetail() {
         <Row label="Ride" value={`${dayLabel(rideDay(ride.name), false)}, ${rideTime(ride.name)}`} />
         <Row label="Time in the video" value={`${videoTime(p.t_first)} – ${videoTime(p.t_last)}`} mono />
         <Row label="Detector confidence" value={`${Math.round(p.conf_best * 100)}%`} detail="Best frame" />
-        <Row label="Seen in" value={`${p.frames_seen} checked frames`} detail={isUnsure(p) ? 'Seen only briefly: check the photo, it may not be a pothole' : undefined} />
+        <Row label="Seen in" value={`${p.frames_seen} checked frames`} detail={isUnsure(p) ? 'The app is not sure about this one: check the photo' : undefined} />
         {p.bump_g != null ? (
           <Row
             label="Bump just after"
@@ -217,7 +218,7 @@ export default function PotholeDetail() {
       {p.size ? (
         <Group
           title="Size from the camera (test)"
-          footer={`From the box at the closest clear view, on a flat road, with the ${p.size.calibration ?? 'tape only'} calibration. The box includes some margin. Not checked against a tape yet. Small 10-20 cm, medium 20-45 cm, large 45-75 cm average diameter (FAA, n.d.).`}
+          footer={`From the box at the closest clear view, on a flat road, with the saved camera height (${p.size.calibration ?? 'not recorded'}). The box includes some margin. Not checked against a tape yet. Small 10-20 cm, medium 20-45 cm, large 45-75 cm average diameter (FAA, n.d.).`}
         >
           <Row
             label="Size category"
@@ -228,7 +229,7 @@ export default function PotholeDetail() {
           <Row label="Area (ellipse in the box)" value={`${(p.size.area_cm2 / 10000).toFixed(2)} m²`} />
           <Row label="Distance when measured" value={`${p.size.distance_m.toFixed(1)} m`} />
         </Group>
-      ) : (
+      ) : !isPothole ? null : (
         <Group
           title="No size"
           footer="The vehicle was not calibrated when this ride was recorded (Vehicles tab: camera height and tilt), or the ride is older than the size test. No size is guessed."

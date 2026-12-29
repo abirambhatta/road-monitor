@@ -74,15 +74,14 @@ enum VideoDepth {
     return (good, potholes.count)
   }
 
-  /// Same choice as `sizingInfo` in src/state/setup.ts: the A4 check's height when it is newer than the tilt
-  /// reading, else the tape height.
+  /// The height saved for the vehicle (tape, LiDAR, or the A4 fit if it was chosen), as in `sizingInfo` in
+  /// src/state/setup.ts. A fitted A4 height that was never chosen is only used when there is no other.
   private static func cameraHeightCm(_ meta: [String: Any]) -> (cm: Double, source: String)? {
     guard let setup = meta["setup"] as? [String: Any] else { return nil }
-    if let a4 = setup["a4"] as? [String: Any], let h = a4["fitHeightCm"] as? Double, h > 0 {
-      let read = setup["tiltReadAt"] as? String, at = a4["at"] as? String ?? ""
-      if read == nil || at >= read! { return (h, "A4 check") }
+    if let h = setup["cameraHeightCm"] as? Double, h > 0 {
+      return (h, setup["heightFrom"] as? String ?? "not recorded")
     }
-    if let h = setup["cameraHeightCm"] as? Double, h > 0 { return (h, "tape") }
+    if let a4 = setup["a4"] as? [String: Any], let h = a4["fitHeightCm"] as? Double, h > 0 { return (h, "A4 check") }
     return nil
   }
 
@@ -111,6 +110,13 @@ enum VideoDepth {
                          focal, focal, w / 2, h / 2, down, box, &d)
       }
       line = record(d, code: code, stretch: stretch)
+      // A check on the camera height: the video gives the movement in camera heights, GPS gives it in metres.
+      // Rough (GPS speed, lens view), so it is only used to notice a height that is clearly wrong.
+      let far = Int(d.baseline_frame)
+      if [Int32(RM_OK.rawValue), Int32(RM_UNSTEADY.rawValue), Int32(RM_FEW_HOLE_POINTS.rawValue)].contains(code),
+         let v = p["speed_mps"] as? Double, v >= 2, d.baseline >= 0.3, far >= 0, far < f.times.count {
+        line["gps_height_cm"] = (v * abs(f.times[far] - f.times[ref]) / d.baseline * 1000).rounded() / 10
+      }
       if code != Int32(RM_NOT_ENOUGH_MOTION.rawValue) { break }
     }
     return line
@@ -164,6 +170,7 @@ enum VideoDepth {
   /// Grey pictures in plain memory, because the C code takes an array of pointers. Freed with the object.
   private final class Frames {
     var pictures: [UnsafeMutablePointer<UInt8>] = []
+    var times: [Double] = []
     var reference: Int?
     var width = 0
     var height = 0
@@ -200,6 +207,7 @@ enum VideoDepth {
       guard isRef || t - last >= every - frame / 2 else { continue }
       if isRef { f.reference = f.pictures.count }
       last = t
+      f.times.append(t)
       CVPixelBufferLockBaseAddress(pb, .readOnly)
       defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
       guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { throw fail("A video frame cannot be read") }

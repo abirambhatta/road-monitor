@@ -273,11 +273,20 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
       ? f.geometricDistortionCorrectedVideoFieldOfView : f.videoFieldOfView)
   }
 
-  /// Size of a pothole box with the current calibration and tilt; nil when not calibrated or no tilt yet.
-  private func size(of rect: CGRect) -> PotholeSize? {
+  /// Size of a pothole box with the vehicle's camera height and the tilt at the moment the picture was taken (`at`,
+  /// host clock): strong stabilisation hands pictures over more than a second late, and the tilt has changed by then.
+  /// Nil when not calibrated or no tilt yet.
+  private func size(of rect: CGRect, at: Double) -> PotholeSize? {
     lock.lock(); let cal = sizingValue, fov = fovDegValue, fs = frameSize; lock.unlock()
-    guard let cal, let g = mountWatch.gravity else { return nil }
+    guard let cal, let g = mountWatch.gravity(at: at) else { return nil }
     return PotholeSizer.measure(rect: rect, frame: fs, fovDeg: fov, gravity: g, cal: cal)
+  }
+
+  /// When a picture was taken, on the clock the motion sensors use (seconds).
+  private func hostSeconds(_ pts: CMTime) -> Double {
+    let host = CMClockGetHostTimeClock()
+    let t = CMTimeGetSeconds(CMSyncConvertTime(pts, from: session.synchronizationClock ?? host, to: host))
+    return t.isFinite ? t : CACurrentMediaTime()
   }
 
   /// 30 (default) or 60 frames per second. A change during a recording waits until Stop.
@@ -929,10 +938,11 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     guard let model = RoadDetectorView.peekDetector(), model.isLoaded else {
       lock.lock(); busy = false; pending = nil; lock.unlock()
       let sb = job.sb
-      DispatchQueue.main.async { self.show(sb); self.draw([]) }
+      DispatchQueue.main.async { self.show(sb); self.draw([], at: 0) }
       return
     }
     let sb = job.sb, pb = job.pb, pts = job.pts, flip = job.flip, conf = job.conf, rec = job.rec
+    let taken = hostSeconds(pts)
     inferenceQueue.async {
       let t0 = CACurrentMediaTime()
       let dets = model.detect(pb, upsideDown: flip, minConfidence: conf)
@@ -947,10 +957,15 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
           self.keepPhoto(id: v.id, rect: v.rect, conf: v.conf, in: pb, upsideDown: flip, at: CMTimeGetSeconds(pts))
         }
         for v in self.stabiliser.lastNewBest {
+          guard v.cls == self.stabiliser.potholeClass else {
+            // Cracks and manhole covers: a photo when they get clearly closer, no size (their box is not their size).
+            self.keepPhoto(id: v.id, rect: v.rect, conf: v.conf, in: pb, upsideDown: flip, at: CMTimeGetSeconds(pts))
+            continue
+          }
           // Size at the closest clear view, with the tilt at that moment.
-          if let s = self.size(of: v.rect) {
+          if let s = self.size(of: v.rect, at: taken) {
             var r = s.record
-            r["calibration"] = self.sizing?.source ?? "tape only"
+            r["calibration"] = self.sizing?.source ?? "not recorded"
             self.potholeSizes[v.id] = r
           }
         }
@@ -976,7 +991,7 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
         self.inferMsSum += ms
         self.potholeCount = count
         self.show(sb)          // the frame the boxes come from, in the same step as the boxes
-        self.draw(steady, depth: depthTexts)
+        self.draw(steady, depth: depthTexts, at: taken)
         self.emitStatus(force: false)
       }
     }
@@ -1094,8 +1109,8 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
     return frameLayer.convert(local, to: overlay)
   }
 
-  /// `depth`: LiDAR text for each box (same order), empty without LiDAR.
-  private func draw(_ dets: [Detection], depth: [String] = []) {
+  /// `depth`: LiDAR text for each box (same order), empty without LiDAR. `at`: when the picture was taken.
+  private func draw(_ dets: [Detection], depth: [String] = [], at: Double) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     overlay.sublayers?.forEach { $0.removeFromSuperlayer() }
@@ -1120,14 +1135,17 @@ final class RoadDetectorView: ExpoView, AVCaptureVideoDataOutputSampleBufferDele
         box.path = UIBezierPath(roundedRect: CGRect(origin: .zero, size: r.size), cornerRadius: 4).cgPath
         box.strokeColor = color
         box.fillColor = UIColor.clear.cgColor
-        box.lineWidth = 2.5
+        box.lineWidth = d.sure ? 2.5 : 1
+        box.opacity = d.sure ? 1 : 0.6
         overlay.addSublayer(box)
+        // Not sure yet (few frames or low confidence): a thin box only, so shadows and stains don't fill the screen.
+        guard d.sure else { continue }
 
         var label = "\(d.name.replacingOccurrences(of: "_", with: " ")) \(Int((d.conf * 100).rounded()))%"
         // Test build: LiDAR depth in the LiDAR app, else the camera size (box size on a flat road).
         if i < depth.count, !depth[i].isEmpty {
           label += depth[i]
-        } else if d.name == "pothole", let s = size(of: d.rect) {
+        } else if d.name == "pothole", let s = size(of: d.rect, at: at) {
           label += s.issue.isEmpty
             ? String(format: " · %@ %.0f cm · %.1f m", s.short, s.meanCm, s.distanceM)
             : " · size ? (\(s.issue.hasPrefix("cut") ? "edge" : "far"))"

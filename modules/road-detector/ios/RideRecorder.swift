@@ -38,6 +38,9 @@ final class RideRecorder {
   private var gps: FileHandle?
   private var potholeLog: FileHandle?
   private var motionLog: FileHandle?
+  /// Cracks and manhole covers: the same kind of record as a pothole, kept in their own file (others.jsonl) so that
+  /// everything that reads potholes.jsonl still finds potholes only.
+  private var othersLog: FileHandle?
   /// GPS fixes so far (guarded by `lock`), used to place each pothole at the time it was seen.
   private var fixes: [RideLocation.Fix] = []
   /// Wall-clock time (s since 1970) of the first recorded frame: links GPS fixes to video time.
@@ -60,6 +63,7 @@ final class RideRecorder {
     motionURL = folder.appendingPathComponent("motion.jsonl")
     photosFolder = folder.appendingPathComponent("potholes")
     try FileManager.default.createDirectory(at: photosFolder, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: folder.appendingPathComponent("others"), withIntermediateDirectories: true)
     metaURL = folder.appendingPathComponent("ride.json")
     self.upsideDown = upsideDown
 
@@ -90,6 +94,9 @@ final class RideRecorder {
     potholeLog = try FileHandle(forWritingTo: potholesURL)
     FileManager.default.createFile(atPath: motionURL.path, contents: nil)
     motionLog = try FileHandle(forWritingTo: motionURL)
+    let othersURL = folder.appendingPathComponent("others.jsonl")
+    FileManager.default.createFile(atPath: othersURL.path, contents: nil)
+    othersLog = try FileHandle(forWritingTo: othersURL)
 
     var info = meta
     info["started"] = ISO8601DateFormatter().string(from: Date())
@@ -218,7 +225,8 @@ final class RideRecorder {
   }
 
   /// Inference queue. One finished pothole: its record goes to potholes.jsonl and its photo (if any) to
-  /// potholes/<id>.jpg. JPEG encoding happens on the log queue, off the inference queue.
+  /// potholes/<id>.jpg; a crack or manhole cover goes to others.jsonl and others/<id>.jpg. JPEG encoding
+  /// happens on the log queue, off the inference queue.
   /// The stabiliser's times are frame timestamps (seconds on the camera clock); here they become seconds
   /// from the start of the video, like `t` in detections.jsonl.
   /// `size`: camera size at the closest clear view (test build; nil when the vehicle is not calibrated).
@@ -260,14 +268,15 @@ final class RideRecorder {
       line["lidar"] = d
     }
     let mapURL = folder.appendingPathComponent(mapName)
-    let name = "potholes/\(p.id).jpg"
+    let isPothole = p.label == 0
+    let name = "\(isPothole ? "potholes" : "others")/\(p.id).jpg"
     if photo != nil {
       line["photo"] = name
       if let photoT { line["t_photo"] = rel(photoT) }
     }
     let url = folder.appendingPathComponent(name)
     logQueue.async { [weak self] in
-      guard let self, let handle = self.potholeLog else { return }
+      guard let self, let handle = isPothole ? self.potholeLog : self.othersLog else { return }
       if let photo, let jpg = UIImage(cgImage: photo).jpegData(compressionQuality: 0.8) {
         try? jpg.write(to: url)
       }
@@ -316,6 +325,8 @@ final class RideRecorder {
       potholeLog = nil
       try? motionLog?.close()
       motionLog = nil
+      try? othersLog?.close()
+      othersLog = nil
       meta["stopped"] = ISO8601DateFormatter().string(from: Date())
       if let first {
         meta["first_frame_unix"] = first

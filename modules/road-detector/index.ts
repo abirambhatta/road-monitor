@@ -69,7 +69,7 @@ export type PotholeLidar = {
   camera_height_cm?: number;
 };
 
-/** Live tilt and lean (smoothed over about 2 s) against the calibration, and a warning when the mount moved. */
+/** Live tilt and lean (smoothed over about 2 s) against the calibration. Sizes follow the angle by themselves. */
 export type MountStatus = {
   ready: boolean;
   tiltNowDeg?: number;
@@ -77,9 +77,9 @@ export type MountStatus = {
   holding?: string;
   tiltDiffDeg?: number;
   leanDiffDeg?: number;
-  /** Empty when fine. */
-  warning?: string;
-  /** What the pothole sizes use: "A4 check", "tape only" or "not calibrated". */
+  /** The mount was clearly moved: tilt over 10° or lean over 15° away from the calibration for 10 s. */
+  moved?: boolean;
+  /** Where the camera height came from: "tape", "LiDAR", "A4 check", "not recorded" or "not calibrated". */
   sizing: string;
 };
 
@@ -183,7 +183,7 @@ export type RideSummary = {
   started?: string;
   frameRate?: number;
   potholes: number;
-  /** How many of them were seen only briefly (`isUnsure` in src/domain/priority.ts). From v0.18. */
+  /** How many of them the app is not sure about (`isUnsure` in src/domain/priority.ts). From v0.18. */
   toCheck?: number;
   gpsFixes: number;
   /** Metres along the GPS track (fixes with accuracy <= 20 m only). */
@@ -216,6 +216,8 @@ export type PotholeVideoDepth = {
   beside_right_cm?: number;
   height_cm?: number;
   height_from?: string;
+  /** Camera height worked out from this pothole's video and the GPS speed. Rough: only a check on the saved height. */
+  gps_height_cm?: number;
   typical?: number;
   frames?: number;
 };
@@ -258,6 +260,8 @@ export type RideDetail = {
   name: string;
   folder: string;
   potholes: PotholeRecord[];
+  /** Cracks, alligator cracks and manhole covers; from 29 Dec 2026. Same record, without size or depth. */
+  others?: PotholeRecord[];
   track: { lat: number; lon: number; t?: number; accuracy?: number }[];
   meta?: Record<string, unknown>;
 };
@@ -421,7 +425,27 @@ export type LidarStatus = {
   error?: string;
 };
 
+/** Camera height above the road from the LiDAR, parked with the phone in its mount. Not checked against a tape yet. */
+export type LidarHeight =
+  | {
+      ok: true;
+      heightCm: number;
+      /** 80% of the depth pictures gave a height between these. */
+      lowCm: number;
+      highCm: number;
+      slopeDeg: number;
+      nearM: number;
+      farM: number;
+      pictures: number;
+      tiltDownDeg: number;
+      leanDeg: number;
+      holding: string;
+    }
+  | { ok: false; error: string };
+
 export type LidarScanViewProps = ViewProps & {
+  /** Only `cameraHeight` is wanted: no road map, no points drawn. */
+  heightOnly?: boolean;
   active?: boolean;
   /** ARKit's smoothed depth (less noise, but blends frames over time). Default false. */
   smoothed?: boolean;
@@ -433,6 +457,8 @@ export type LidarScanViewProps = ViewProps & {
 };
 
 export type LidarScanHandle = {
+  /** Missing in builds before 29 Dec 2026. */
+  cameraHeight?(seconds: number): Promise<LidarHeight>;
   reset(): Promise<void>;
   /** Saves the map and holes to Documents/LidarTests/<date>/scan.json; resolves with the file path. */
   save(note?: string): Promise<string>;
